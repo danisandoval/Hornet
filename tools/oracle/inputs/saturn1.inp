@@ -1,0 +1,19 @@
+# Daytona USA (USA): power-on to a Saturn-mode race on course 1 (Advanced), clean boot. Start on the title, Down to
+# Saturn Mode and A (scene 7 -> 0xc); circuit select (0x0607887f state 1 from ~4627): Right to course 1, C. Car
+# select (state 9, Saturn mode: 0x060104e0 by the pad): Right, Right, Left, Left, Left (wraps to car 3, the last on
+# an empty save), Right (wraps to 0), Right, Right (car 2), C. The race starts with course 1's standing start and its
+# break-up (0x060121a8); no race presses (Saturn mode has no time limit).
+4300-4303 P1_Start
+4400-4403 P1_Down
+4500-4503 P1_A
+4800-4803 P1_Right
+4950-4953 P1_C
+5300-5303 P1_Right
+5390-5393 P1_Right
+5480-5483 P1_Left
+5570-5573 P1_Left
+5660-5663 P1_Left
+5750-5753 P1_Right
+5840-5843 P1_Right
+5930-5933 P1_Right
+6050-6053 P1_C

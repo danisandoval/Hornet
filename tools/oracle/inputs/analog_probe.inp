@@ -1,0 +1,12 @@
+# Daytona USA (USA), run_trace.ps1 -Pad3D: the 3D pad's record and the game's analog path. Power-on to an Arcade race
+# on the Beginner course (Start, A, C on course 0, C on car 0), gas held, the stick left (10000 of 0-65535, rest
+# 32768) for 100 frames and then right (60000) for 100, the R trigger half in between.
+1000-1003 P1_AnalogMode
+4300-4303 P1_Start
+4500-4503 P1_A
+4950-4953 P1_C
+5300-5303 P1_C
+6400-7200 P1_C
+6600-6699 P1_StickX=10000
+6700-6799 P1_R=32768
+6800-6899 P1_StickX=60000

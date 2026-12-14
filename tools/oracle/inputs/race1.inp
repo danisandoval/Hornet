@@ -1,0 +1,10 @@
+# Daytona USA (USA): power-on to an Arcade-mode race (local/oracle/race1), clean boot. Start on the title (5 -> 6 at
+# 4314, 7 at 4315), A on Arcade Mode (7 -> 0xc at 4502, 0xd at 4601); the later A presses do not confirm: the circuit
+# and mission selects run out their timers (0xd -> 0xe at 8003, 0xf 8300, 0x10 8847, race 0x11 from 8850).
+4300-4303 P1_Start
+4500-4503 P1_A
+4800-4803 P1_A
+5100-5103 P1_A
+5400-5403 P1_A
+5700-5703 P1_A
+6000-6003 P1_A

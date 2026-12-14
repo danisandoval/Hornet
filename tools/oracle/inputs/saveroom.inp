@@ -1,0 +1,4 @@
+# Daytona USA (USA): power-on with local/oracle/saveram/full.bin (run_trace.ps1 -SaveRam; made by
+# tools/oracle/make_save_variant.py full from the baseline: both memories taken by a filler save), so the boot's save
+# check (0x0601e958) finds no room: result 4 and its message screen (0x0601f9cc), Start to go on.
+2000-2003 P1_Start

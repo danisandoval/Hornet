@@ -1,0 +1,5 @@
+# Daytona USA (USA): power-on with local/oracle/saveram/badheader.bin (run_trace.ps1 -SaveRam; made by
+# tools/oracle/make_save_variant.py badheader from the owner's live1 save: the save's header text changed), so the
+# boot's save check (0x0601e958) gives result 8 and the message screen 0x0601f9cc ("could not be read correctly,
+# new data will be created") waits for Start (0x0601f936).
+2000-2003 P1_Start

@@ -1,0 +1,7 @@
+# Daytona USA (USA): an Arcade race (as to_race.inp), paused and resumed: Start at 9600 (scene 0x11 -> 0x12 at
+# 9603), Start at 10000 (back to 0x11 at 10004), Start at 10400 (paused again from 10406).
+4300-4303 P1_Start
+4500-4503 P1_A
+9600-9603 P1_Start
+10000-10003 P1_Start
+10400-10403 P1_Start

@@ -1,0 +1,5 @@
+# Daytona USA (USA): power-on to an Arcade-mode race on the Beginner course (automatic), clean boot, for a person to
+# play from frame 8600 (run_trace.ps1 -Live 8600, the course intro before the race at 8850): Start on the title, A on
+# Arcade Mode; the selects time out (as race_finish.inp). The person's presses are written to live.inp.
+4300-4303 P1_Start
+4500-4503 P1_A

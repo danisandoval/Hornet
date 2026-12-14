@@ -1,0 +1,7 @@
+# Daytona USA (USA), run_trace.ps1 -Pad3D -Live 4700: the owner drives on the 3D pad in analog mode. The script sets
+# the pad to analog at boot, then Start on the title, Down to Saturn Mode (no time limit) and A; from 4700 (the
+# circuit select) the person plays and trace.lua writes live.inp (buttons, stick and triggers).
+1000-1003 P1_AnalogMode
+4300-4303 P1_Start
+4400-4403 P1_Down
+4500-4503 P1_A

@@ -1,0 +1,5 @@
+# Daytona USA (USA): power-on to an Arcade-mode race on the Beginner course (automatic), clean boot.
+# Start on the title (scene 5), A on Arcade Mode (scene 7 -> 0xc); the course and car selects confirm themselves
+# when their timers run out (scene 0xd until 8003). Loading (0xe/0xf) from 8003, race (0x10/0x11) from 8850.
+4300-4303 P1_Start
+4500-4503 P1_A

@@ -1,0 +1,18 @@
+# Work-RAM ranges ramdiff.py leaves out of a port/oracle compare: memory the port does not model byte for byte.
+# start	end (exclusive)	reason
+# Every game needs its own list; each line says why the range is not compared. Typical entries, from Stratos
+# (github.com/danisandoval/Stratos, tools/oracle/ram_masks.tsv): BIOS work and both SH-2 stacks (0x06000000-0x06004000), the
+# backup-library code and work area the BIOS copies in, the peripheral and GFS libraries' work areas (their native
+# stand-ins keep the contract, not the bytes), and words the game writes but never reads.
+06000000	06003000	BIOS work, IP.BIN, vector tables and both SH-2 stacks (master stack top 0x06002000); APROG.BIN starts at 0x06003000
+06063590	060635a1	CDC/GFS library state (written by 0x06035c54-0x06040c5c); no game function reads it; the CDC and GFS stand-ins are native
+06063634	06063645	same library state (CD and sound buffer pointers); no game reader
+0606367c	0606368d	same library state (0x06040b32, 0x06040c5c); no game reader
+06083274	06083b96	GFS work area (the pointer the game passes to GFS_Init 0x0603ac1c); only the GFS library reads it
+06083eb0	06083f99	GFS work area (same)
+0608436c	0608460b	GFS directory table (0x50 entries); the header words 0x06084360-0x0608436b are game-written and stay compared
+06094fa8	0609cfa8	backup-library code the BIOS copies in at BUP_Init (the library pointer at 0x0605e060; lib_bup.cpp's native table sits here instead). Later scenes reuse it as a decompression buffer (0x0600f650, 0x0601d2dc, ...): this mask hides those too
+0609cfa8	0609d100	backup-library work area (the work pointer at 0x0605e064); only the BIOS library uses it
+060a4d14	060a4d18	GFS library pointer (the work area 0x06083274), written and read by the GFS library only
+060a5400	060a5405	GFS library pointer word (0x06040c98); no game reader
+0605a010	0605a014	the frame wait's spin count (0x06026ce0): SH-2 idle time, the port stores the vblank halves waited (debt; 0x06018320 reads its low 6 bits)
