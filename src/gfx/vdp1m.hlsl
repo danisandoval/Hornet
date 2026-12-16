@@ -113,10 +113,15 @@ uint3 vexpand555(uint c) { return uint3(c & 31u, (c >> 5) & 31u, (c >> 10) & 31u
 struct VState {
     uint spctl, cram_mode, craofb;
     uint4 pris;
+    uint shift, priority_mask, colour_mask;
 };
 VState load_vstate() {
     VState s;
     s.spctl = vreg(0xe0u);
+    uint type = s.spctl & 15u;
+    s.shift = (type == 0u || type == 2u) ? 14u : (type <= 4u ? 13u : 12u);
+    s.priority_mask = type == 2u ? 1u : ((type == 0u || type == 3u || type == 4u) ? 3u : 7u);
+    s.colour_mask = type >= 7u ? 511u : ((type == 4u || type == 6u) ? 1023u : 2047u);
     s.cram_mode = bits(vreg(0x0e), 12, 2);
     s.craofb = bits(vreg(0xe6), 4, 3);
     s.pris = uint4(vreg(0xf0), vreg(0xf2), vreg(0xf4), vreg(0xf6));
@@ -142,22 +147,14 @@ bool vdp_dot(VState s, uint w, out uint3 rgb, out bool msb) {
     msb = false;
     if (w == 0u) return false;
     uint spctl = s.spctl;
-    uint type = bits(spctl, 0, 4);
     uint pr = 0u, dc = 0u;
     if (bit(spctl, 5) && bit(w, 15)) {
         rgb = vexpand555(w);
         msb = true;
     } else {
-        switch (type) {
-            case 0u: pr = bits(w, 14, 2); dc = bits(w, 0, 11); break;
-            case 1u: pr = bits(w, 13, 3); dc = bits(w, 0, 11); break;
-            case 2u: pr = bits(w, 14, 1); dc = bits(w, 0, 11); break;
-            case 3u: pr = bits(w, 13, 2); dc = bits(w, 0, 11); break;
-            case 4u: pr = bits(w, 13, 2); dc = bits(w, 0, 10); break;
-            case 5u: pr = bits(w, 12, 3); dc = bits(w, 0, 11); break;
-            case 6u: pr = bits(w, 12, 3); dc = bits(w, 0, 10); break;
-            default: pr = bits(w, 12, 3); dc = bits(w, 0, 9); break;
-        }
+        // Decode the sprite layout once per state instead of branching per palette tap.
+        pr = (w >> s.shift) & s.priority_mask;
+        dc = w & s.colour_mask;
         if (dc == 0u) return false;
         rgb = vcram_color(s.cram_mode, (s.craofb << 8) + dc, msb);
     }
@@ -402,11 +399,11 @@ uint gouraud_at(Poly p, float2 uv) {
 // before its discards (a discarded lane leaves its quad's derivatives undefined). At a polygon's edge the helper lanes'
 // points are clamped to the patch, which can shorten the footprint (then fewer taps: bilinear at worst).
 // Bilinear (max_taps 1, a uniform branch) skips it.
-void texel_footprint(Poly p, float3 view, out float2 tdx, out float2 tdy) {
+void texel_footprint(Poly p, float2 uv, out float2 tdx, out float2 tdy) {
     tdx = float2(0.0, 0.0);
     tdy = float2(0.0, 0.0);
-    if (max_taps > 1u) {
-        float2 t = patch_uv(p, view) * float2(float(p.tex_w), float(p.tex_h));
+    if (max_taps > 1u && grow == 0u) {
+        float2 t = uv * float2(float(p.tex_w), float(p.tex_h));
         tdx = ddx_fine(t);
         tdy = ddy_fine(t);
     }
@@ -547,14 +544,17 @@ PsOut make_out(uint word, uint col) {
 #if defined(VDP1M_LISTS)
 PS_RESULT ps_main(VsOut i, uint prim : SV_PrimitiveID) PS_SEMANTIC {
 #else
+#if defined(VDP1M_GAPS)
+[earlydepthstencil]
+#endif
 PS_RESULT ps_main(VsOut i) PS_SEMANTIC {
 #endif
     Poly p = polys[i.poly];
 #if defined(VDP1M_BILINEAR)
-    float2 tdx, tdy;
-    texel_footprint(p, i.view, tdx, tdy);  // (before the discards: bi_colour's footprint)
-    // The filtered shape's tap (below), and its coverage's change across a pixel, also taken before the discards.
     float2 uv = patch_uv(p, i.view);
+    float2 tdx, tdy;
+    texel_footprint(p, uv, tdx, tdy);  // (before the discards: bi_colour's footprint)
+    // The filtered shape's tap (below), and its coverage's change across a pixel, also taken before the discards.
     bool tapped = p.kind == 0u && (p.seen & kPoly2D) == 0u && !is_particle(p);
     Tap centre = (Tap)0;
     if (tapped) {

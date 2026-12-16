@@ -57,6 +57,8 @@ spe_bake_shader(spe_gfx ${CMAKE_CURRENT_SOURCE_DIR}/vdp2.hlsl ps_main ps_${SPE_S
   -D VDP2_SCALED=1 -D VDP2_WIDE=1 -D VDP2_SPRITE_COLOR=1 DEPENDS ${RHI_HEAP})
 spe_bake_shader(spe_gfx ${CMAKE_CURRENT_SOURCE_DIR}/vdp1m.hlsl ps_main ps_${SPE_SM} g_vdp1mc_ps DXC_ARGS
   -D VDP1M_BILINEAR=1)
+spe_bake_shader(spe_gfx ${CMAKE_CURRENT_SOURCE_DIR}/vdp1m.hlsl ps_main ps_${SPE_SM} g_vdp1mc_gap_ps DXC_ARGS
+  -D VDP1M_BILINEAR=1 -D VDP1M_GAPS=1)
 spe_bake_shader(spe_gfx ${CMAKE_CURRENT_SOURCE_DIR}/vdp1m.hlsl ps_main ps_${SPE_SM} g_vdp1mc_flat_ps DXC_ARGS
   -D VDP1M_NO_ROV=1 -D VDP1M_BILINEAR=1)
 spe_bake_shader(spe_gfx ${CMAKE_CURRENT_SOURCE_DIR}/vdp1m.hlsl ps_main ps_${SPE_SM} g_vdp1mc_lists_ps DXC_ARGS

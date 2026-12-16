@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,7 @@
 #include "g_vdp1mc_flat_ps.h"
 #include "g_vdp1mc_lists_ps.h"
 #include "g_vdp1mc_ps.h"
+#include "g_vdp1mc_gap_ps.h"
 #include "g_vdp1mc_resolve_ps.h"
 #include "g_vdp1xc_ps.h"
 #include "g_vdp2wc_ps.h"
@@ -169,6 +171,7 @@ rhi::ShaderRef shader(const char* name, rhi::ShaderStage stage, const unsigned c
 class D3D12Renderer final : public Renderer {
 public:
     ~D3D12Renderer() override {
+        if (profile_) std::fclose(profile_);
         if (!device_) return;
         swap_.reset();  // (waits for the GPU)
         device_->flushForTeardown();
@@ -176,6 +179,13 @@ public:
 
     bool init(bool warp, std::string& error) {
         try {
+            if (const char* path = std::getenv("HORNET_GPU_LOG"); path && *path) {
+                profile_ = std::fopen(path, "wx");
+                if (profile_)
+                    std::fputs("picture,upload_sprites_ms,vdp2_ms,output_ms,next_settle_ms,next_swap_wait_ms\n", profile_);
+                else
+                    std::fprintf(stderr, "Cannot create GPU log %s (use a new path)\n", path);
+            }
             rhi::DeviceOptions o;
             if (warp) o.adapter = "warp";
             // SPE_GPU_CAPS (a developer's check, never set by the game): a comma list of sm65 (the device reports
@@ -289,13 +299,19 @@ public:
             // The bilinear pass (D0005): the same pipelines with the colour target as well. `word` and `colour` say which
             // targets a pipeline writes; the others have writeMask 0 (the lists and the clears write neither).
             const auto bi_pipe = [&](const rhi::Layout* layout, rhi::ShaderRef vs, rhi::ShaderRef ps, rhi::CullMode cull,
-                                     bool word, bool colour) {
+                                     bool word, bool colour, bool coverage = false, bool gaps = false) {
                 rhi::GraphicsDesc b;
                 b.layout = layout;
                 b.vs = vs;
                 b.ps = ps;
                 b.depthFormat = rhi::Format::Unknown;
                 b.depthStencil.depthTest = false;
+                if (coverage || gaps) {
+                    b.depthFormat = rhi::Format::D32F;
+                    b.depthStencil.depthTest = true;
+                    b.depthStencil.depthWrite = coverage;
+                    b.depthStencil.depthFunc = gaps ? rhi::Compare::Equal : rhi::Compare::Always;
+                }
                 b.raster.cull = cull;
                 b.colorFormats[0] = rhi::Format::R16Uint;
                 b.colorFormats[1] = rhi::Format::R32Uint;
@@ -314,6 +330,12 @@ public:
                 bi_rov_ = bi_pipe(&kVdp1mBiLayout, vdp1m_vs_ref,
                                   shader("vdp1m bilinear ps", rhi::ShaderStage::Pixel, g_vdp1mc_ps, sizeof g_vdp1mc_ps),
                                   rhi::CullMode::None, true, true);
+                bi_cover_ = bi_pipe(&kVdp1mBiLayout, vdp1m_vs_ref,
+                                    shader("exact coverage", rhi::ShaderStage::Pixel, g_vdp1mc_ps, sizeof g_vdp1mc_ps),
+                                    rhi::CullMode::None, true, true, true);
+                bi_gap_ = bi_pipe(&kVdp1mBiLayout, vdp1m_vs_ref,
+                                  shader("fill gaps", rhi::ShaderStage::Pixel, g_vdp1mc_gap_ps, sizeof g_vdp1mc_gap_ps),
+                                  rhi::CullMode::None, true, true, false, true);
                 bi_clear_ = bi_pipe(&kVdp1mBiLayout, clear_vs_ref,
                                     shader("vdp1m clear ps", rhi::ShaderStage::Pixel, g_vdp1m_clear_ps,
                                            sizeof g_vdp1m_clear_ps),
@@ -601,10 +623,14 @@ public:
     bool present_scaled(void* hwnd, const Vdp2View& view, const Vdp1View* vdp1, std::uint64_t vdp1_key, int resolution,
                         const Output& out, std::string& error, const Vdp1Wide* wide) override {
         try {
-            settle();
-            swapchain(hwnd, std::uint32_t(std::max(out.width, 1)), std::uint32_t(std::max(out.height, 1)));
-            if (!waited_) swap_->waitForFrame(100);  // (the beam simulation's presenter waited: wait_refresh)
-            waited_ = false;
+            using Clock = std::chrono::steady_clock;
+            const auto width = std::uint32_t(std::max(out.width, 1));
+            const auto height = std::uint32_t(std::max(out.height, 1));
+            const bool resize = !swap_ || hwnd != hwnd_ || swap_->width() != width || swap_->height() != height;
+            auto start = profile_ ? Clock::now() : Clock::time_point{};
+            if (resize) settle();  // resizing or replacing the swap chain needs the old back buffer
+            auto settled = profile_ ? Clock::now() : Clock::time_point{};
+            if (resize) swapchain(hwnd, width, height);
             const Output shown{int(swap_->width()), int(swap_->height()), out.aspect};
             int w = 0, h = 0, W = 0, H = 0;
             display_size(view.regs, w, h);
@@ -637,13 +663,43 @@ public:
                 const int k = std::clamp(int(std::lround(vp.height / float(h))), 1, kResolutionMaxFactor);
                 W = w * k, H = h * k;
             }
-            // GPU time of the last picture (settle() waited for it): its two stamps.
-            if (!stamps_) stamps_ = device_->createTimestamps(2);
+            // Walk only a new scene, with its final dimensions. All writes here are to
+            // host scratch. The previous GPU list still owns every mapped upload buffer.
+            PreparedScene scene;
+            if (wide && wide->modern && wide->width + 2 * wide->margin == w && vdp1 && vdp1->vram &&
+                wide->serial != sfb_serial_) {
+                Vdp1Scale scale{w, h, W, H};
+                scale.fb_w = std::max(512, w);
+                scene.list = walk_vdp1_list_wide(vdp1->vram, scale, *wide, 20000, vdp1->start);
+                scene.expand = prepare_polygons(*wide, scale);
+                scene.ready = true;
+            }
+            if (!resize) {
+                if (profile_) start = Clock::now();
+                settle();
+                if (profile_) settled = Clock::now();
+            }
+            const auto before_wait = profile_ ? Clock::now() : Clock::time_point{};
+            if (!waited_) swap_->waitForFrame(100);
+            const auto ready = profile_ ? Clock::now() : Clock::time_point{};
+            waited_ = false;
+            // The previous scaled picture has completed. Profiling adds two stamps and no fence.
+            const unsigned count = profile_ ? 4u : 2u;
+            if (!stamps_) stamps_ = device_->createTimestamps(count);
             if (stamped_) {
-                std::uint64_t t[2] = {};
-                device_->readTimestamps(*stamps_, 0, 2, t);
+                std::uint64_t t[4] = {};
+                device_->readTimestamps(*stamps_, 0, count, t);
                 const double hz = double(device_->caps().timestampFrequency);
-                last_gpu_ms_ = hz > 0 && t[1] >= t[0] ? double(t[1] - t[0]) * 1000.0 / hz : -1.0;
+                const auto ms = [&](unsigned i, unsigned j) {
+                    return hz > 0 && t[j] >= t[i] ? double(t[j] - t[i]) * 1000.0 / hz : -1.0;
+                };
+                last_gpu_ms_ = ms(0, count - 1);
+                if (profile_) {
+                    using Ms = std::chrono::duration<double, std::milli>;
+                    std::fprintf(profile_, "%llu,%.6f,%.6f,%.6f,%.6f,%.6f\n", ++profile_picture_,
+                                 ms(0, 1), ms(1, 2), ms(2, 3), Ms(settled - start).count(),
+                                 Ms(ready - before_wait).count());
+                }
             }
             rhi::CommandList* cl = device_->begin();
             cl->timestamp(stamps_.get(), 0);
@@ -669,7 +725,8 @@ public:
                 cl->use(sprev_.get(), rhi::UseShaderRead);
                 have_prev = true;
             }
-            render_scaled(*cl, view, vdp1, vdp1_key, W, H, wide);
+            render_scaled(*cl, view, vdp1, vdp1_key, W, H, wide, profile_ != nullptr, scene.ready ? &scene : nullptr);
+            if (profile_) cl->timestamp(stamps_.get(), 2);
             crt_vp_ = vp, crt_lines_ = h, crt_dots_ = w, crt_prev_ = have_prev;
             rhi::Texture* back = swap_->backBuffer();
             cl->use(starget_.get(), rhi::UseShaderRead);
@@ -687,8 +744,8 @@ public:
                 draw_box(*cl, kScaledDisplayEntry, vp, int(swap_->width()), int(swap_->height()));
             cl->endPass();
             cl->use(back, rhi::UsePresent);
-            cl->timestamp(stamps_.get(), 1);
-            cl->resolveTimestamps(stamps_.get(), 0, 2);
+            cl->timestamp(stamps_.get(), count - 1);
+            cl->resolveTimestamps(stamps_.get(), 0, count);
             stamped_ = true;
             last_ = device_->submit(cl);
             if (deferred_) pending_ = true;
@@ -1098,10 +1155,16 @@ private:
         return h;
     }
 
+    struct PreparedScene {
+        Vdp1List list;
+        bool expand = false;
+        bool ready = false;
+    };
+
     // The scaled sprite layer (D0005): `vdp1` drawn at `s` into sfb_, kept on the GPU; redrawn only when the key or
     // the scale changes. False when there is no sprite layer.
     bool scaled_sprites(rhi::CommandList& cl, const Vdp1View* vdp1, std::uint64_t key, const Vdp1Scale& s,
-                        const Vdp1Wide* wide = nullptr) {
+                        const Vdp1Wide* wide, PreparedScene* scene) {
         if (!vdp1 || !vdp1->vram) return false;
         const int fw = s.fb_width(), fh = s.fb_height();
         const bool same_scale = sfb_ && s.w == sfb_scale_.w && s.h == sfb_scale_.h && s.W == sfb_scale_.W &&
@@ -1144,7 +1207,8 @@ private:
             set_->set(kScaledColorEntry, col_.get());
             col_w_ = fw, col_h_ = fh;
         }
-        const Vdp1List list = quads  ? Vdp1List{}
+        const Vdp1List list = scene ? std::move(scene->list)
+                              : quads ? Vdp1List{}
                               : wide ? walk_vdp1_list_wide(vdp1->vram, s, *wide, 20000, vdp1->start)
                                      : walk_vdp1_list_scaled(vdp1->vram, s, 20000, vdp1->start);
         const std::uint32_t n = std::uint32_t(list.chunks.size());
@@ -1203,7 +1267,7 @@ private:
         if (quads) {
             draw_quads(cl, vdp1->vram, s, vdp1->start);
         } else if (wide && wide->modern) {
-            draw_modern(cl, list, *wide, s);
+            draw_modern(cl, list, s, scene ? scene->expand : prepare_polygons(*wide, s));
         } else if (n) {
             rhi::PassDesc pass;
             pass.colors[0].texture = sfb_.get();
@@ -1227,13 +1291,38 @@ private:
         return true;
     }
 
-    // The modern renderer's sprite layer (D0005 decision 8), into sfb_ (erased): the 2D commands before the first 3D
-    // one, the 3D polygons with depth (vdp1m.hlsl), then the other 2D commands over them. `list` holds the 2D
-    // commands only (the modern wide walk), its primitives and lines already uploaded.
-    void draw_modern(rhi::CommandList& cl, const Vdp1List& list, const Vdp1Wide& wide, const Vdp1Scale& s) {
-        const int fw = s.fb_width(), fh = s.fb_height();
-        const std::uint64_t zbytes = std::uint64_t(fw) * std::uint64_t(fh) * 4;
-        ensure_zbuf(zbytes);
+    // vs_main maps 30 vertex IDs to a fan of 12 points. Reuse the first ID of each
+    // point so the GPU can reuse transformed vertices across triangles. The exact pass
+    // collapses each triple to a corner unless kPolyGrow requests expansion there too.
+    // The list fallback uses primitive IDs and retains its original draws.
+    void ensure_fan_indices(std::uint32_t count) {
+        if (count <= fan_capacity_) return;
+        static_assert(kVdp1mPolyVertices == 30);
+        const auto capacity = std::max(count, std::max(1024u, fan_capacity_ * 2u));
+        rhi::BufferDesc d;
+        d.bytes = std::uint64_t(capacity) * 36 * sizeof(std::uint32_t);
+        d.mem = rhi::Memory::Upload;
+        d.usage = rhi::UseIndex;
+        d.name = "modern polygon fans";
+        auto buffer = device_->createBuffer(d);
+        auto* fan = reinterpret_cast<std::uint32_t*>(buffer->mapped());
+        auto* quad = fan + capacity * 30u;
+        for (std::uint32_t i = 0; i < capacity; ++i) {
+            const auto base = i * 30u;
+            for (std::uint32_t t = 0; t < 10; ++t) {
+                *fan++ = base;
+                *fan++ = base + (t == 0 ? 1u : 3u * t - 1u);
+                *fan++ = base + 3u * t + 2u;
+            }
+            // Original non-degenerate triangles use fan points 0,3,6 and 0,6,9
+            // up to coincident corners. IDs 5, 14 and 23 select those points.
+            for (auto v : {0u, 5u, 14u, 0u, 14u, 23u}) *quad++ = base + v;
+        }
+        fan_indices_ = std::move(buffer);
+        fan_capacity_ = capacity;
+    }
+
+    bool prepare_polygons(const Vdp1Wide& wide, const Vdp1Scale& s) {
         // The polygons drawn, in the order the walk met their anchors (the game's draw order), their clip in
         // framebuffer pixels.
         // (kept storage, and the sort only when the walk did not meet them in order already: D0005 "Steam Deck
@@ -1241,8 +1330,10 @@ private:
         std::vector<Vdp1Poly3D>& drawn = drawn_;
         drawn.clear();
         drawn.reserve(wide.polys.size());
+        bool expand_exact = false;
         for (const Vdp1Poly3D& p : wide.polys) {
             if (!p.seen) continue;
+            expand_exact |= (p.seen & kPolyGrow) != 0;
             Vdp1Poly3D q = p;
             q.clip[0] = scaled_edge(p.native_clip[0], s.W, s.w);
             q.clip[1] = scaled_edge(p.native_clip[1], s.H, s.h);
@@ -1252,12 +1343,24 @@ private:
         }
         const auto by_order = [](const Vdp1Poly3D& a, const Vdp1Poly3D& b) { return a.order < b.order; };
         if (!std::is_sorted(drawn.begin(), drawn.end(), by_order)) std::stable_sort(drawn.begin(), drawn.end(), by_order);
+        return expand_exact;
+    }
+
+    // The modern renderer's sprite layer (D0005 decision 8), into sfb_ (erased): the 2D commands before the first 3D
+    // one, the 3D polygons with depth (vdp1m.hlsl), then the other 2D commands over them. `list` holds the 2D
+    // commands only (the modern wide walk), its primitives and lines already uploaded.
+    void draw_modern(rhi::CommandList& cl, const Vdp1List& list, const Vdp1Scale& s, bool expand_exact) {
+        const int fw = s.fb_width(), fh = s.fb_height();
+        const std::uint64_t zbytes = std::uint64_t(fw) * std::uint64_t(fh) * 4;
+        ensure_zbuf(zbytes);
+        const auto& drawn = drawn_;
         const std::uint32_t np = std::uint32_t(drawn.size());
         if (np) {
             vdp1_buffer(polys_, drawn.size() * sizeof(Vdp1Poly3D), "modern polygons");
             std::memcpy(polys_.up->mapped(), drawn.data(), drawn.size() * sizeof(Vdp1Poly3D));
             upload(cl, polys_.gpu.get(), polys_.up.get(), drawn.size() * sizeof(Vdp1Poly3D));
         }
+        if (np && !lists_) ensure_fan_indices(np);
         last_polys_ = np;
         const std::uint32_t n = std::uint32_t(list.chunks.size());
         const std::uint32_t split = std::uint32_t(std::min<std::size_t>(list.split_chunk, n));
@@ -1307,13 +1410,49 @@ private:
         two_d(0, split);
         if (np && lists_) {  // the fallback: the same two passes into the lists, then resolved (vdp1m.hlsl)
             draw_lists(cl, constants, three_d, 0, np * kVdp1mPolyVertices, fw, fh, s, bi);
+        } else if (np && bi) {
+            // Exact fragments always replace backing fragments, regardless of depth.
+            // Draw them first. An accepted fragment marks coverage with depth 1.
+            // The backing pass tests for 0 before shading, without writing depth.
+            // Each pass retains the original painter order and ROV depth rules.
+            cl.endPass();
+            if (!coverage_ || coverage_w_ != fw || coverage_h_ != fh) {
+                rhi::TextureDesc td;
+                td.w = std::uint32_t(fw);
+                td.h = std::uint32_t(fh);
+                td.fmt = rhi::Format::D32F;
+                td.usage = rhi::UseDepthStencil;
+                td.name = "exact sprite coverage";
+                coverage_ = device_->createTexture(td);
+                coverage_w_ = fw;
+                coverage_h_ = fh;
+            }
+            cl.use(coverage_.get(), rhi::UseDepthStencil);
+            auto covered = pass;
+            covered.depth = coverage_.get();
+            covered.depthLoad = rhi::PassDesc::Clear;
+            cl.beginPass(covered);
+            cl.setIndexBuffer(fan_indices_.get(), 0, fan_capacity_ * 36u * 4u);
+            cl.setViewport({0, 0, float(s.W), float(s.H), 1, 1});
+            constants.grow = 0;
+            three_d(bi_cover_.get());
+            if (expand_exact) cl.drawIndexed(np * kVdp1mPolyVertices, 0, 0);
+            else cl.drawIndexed(np * 6u, fan_capacity_ * kVdp1mPolyVertices, 0);
+            cl.setViewport({0, 0, float(s.W), float(s.H), 0, 0});
+            constants.grow = 1;
+            three_d(bi_gap_.get());
+            cl.drawIndexed(np * kVdp1mPolyVertices, 0, 0);
+            cl.endPass();
+            cl.beginPass(pass);
         } else if (np) {  // the backing pass (grown), then the exact pass over it (vdp1m.hlsl)
             cl.setViewport({0, 0, float(s.W), float(s.H)});
             three_d(pick(bi, vdp1m_, bi_rov_));
-            cl.draw(np * kVdp1mPolyVertices, 0);
+            cl.setIndexBuffer(fan_indices_.get(), 0, fan_capacity_ * 36u * 4u);
+            cl.drawIndexed(np * kVdp1mPolyVertices, 0, 0);
             constants.grow = 0;
             three_d(pick(bi, vdp1m_, bi_rov_));
-            cl.draw(np * kVdp1mPolyVertices, 0);
+            if (expand_exact) cl.drawIndexed(np * kVdp1mPolyVertices, 0, 0);
+            else cl.drawIndexed(np * 6u, fan_capacity_ * kVdp1mPolyVertices, 0);
         }
         two_d(split, n - split);
         cl.endPass();
@@ -1522,7 +1661,7 @@ private:
 
     // Records the scaled picture of `view` over `vdp1` into starget_ (W x H).
     void render_scaled(rhi::CommandList& cl, const Vdp2View& view, const Vdp1View* vdp1, std::uint64_t key, int W, int H,
-                       const Vdp1Wide* wide = nullptr) {
+                       const Vdp1Wide* wide = nullptr, bool profile = false, PreparedScene* scene = nullptr) {
         int w = 0, h = 0;
         display_size(view.regs, w, h);
         const int margin = wide ? wide->margin : 0;
@@ -1545,7 +1684,8 @@ private:
         // (colour_state; the nearest picture depends on the word alone, so its key is the list's).
         upload_vdp2(cl, view);
         const std::uint64_t skey = texture_filter_ != 0 ? key ^ colour_state(view) : key;
-        const bool sprites = scaled_sprites(cl, vdp1, skey, s, wide);
+        const bool sprites = scaled_sprites(cl, vdp1, skey, s, wide, scene);
+        if (profile) cl.timestamp(stamps_.get(), 1);
         if (!starget_ || W != starget_w_ || H != starget_h_) {
             rhi::TextureDesc td;
             td.fmt = rhi::Format::RGBA8Unorm;
@@ -1730,6 +1870,11 @@ private:
     }
 
     std::unique_ptr<rhi::Device> device_;
+    std::shared_ptr<rhi::Pipeline> bi_cover_, bi_gap_;
+    std::shared_ptr<rhi::Texture> coverage_;
+    int coverage_w_ = 0, coverage_h_ = 0;
+    std::shared_ptr<rhi::Buffer> fan_indices_;
+    std::uint32_t fan_capacity_ = 0;
     std::shared_ptr<rhi::Pipeline> vdp2_, vdp1_, blit_;
     // Scaled drawing (D0005)
     std::shared_ptr<rhi::Pipeline> vdp2x_, vdp1x_, blit_linear_, vdp2w_, box_;
@@ -1832,6 +1977,8 @@ private:
     std::uint32_t last_polys_ = 0;
     std::shared_ptr<rhi::TimestampSet> stamps_;  // present_scaled's GPU time
     bool stamped_ = false;
+    std::FILE* profile_ = nullptr;
+    unsigned long long profile_picture_ = 0;
     double last_gpu_ms_ = -1.0;
     std::vector<Vdp1Poly3D> drawn_;  // draw_modern's polygons, kept storage
 

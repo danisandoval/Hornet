@@ -699,25 +699,6 @@ void emit_host(const M12& t, const HostModel& h, std::uint8_t flag, std::vector<
 
 // A model (its vertex list and record list) as the object projector would draw it under `t`, into `out` (reads
 // only); `wheel`: a piece of 0x0600ac44, drawn with round wheels when it holds them.
-// A car's polygons by their sort word, ties in emitted order (a stable sort), sorting (word, index) pairs and moving
-// each polygon once (D0005 "Steam Deck performance").
-void sort_car_polys(std::vector<CarPoly>& polys) {
-    static std::vector<std::uint32_t> keys;
-    static std::vector<CarPoly> scratch;
-    keys.clear();
-    for (std::size_t i = 0; i < polys.size(); ++i) keys.push_back(std::uint32_t(polys[i].key16) << 16 | std::uint32_t(i));
-    if (polys.size() >= 0x10000) {  // (more than the index's 16 bits: the plain stable sort)
-        std::stable_sort(polys.begin(), polys.end(), [](const CarPoly& a, const CarPoly& b) { return a.key16 < b.key16; });
-        return;
-    }
-    if (std::is_sorted(keys.begin(), keys.end())) return;
-    std::sort(keys.begin(), keys.end());
-    scratch.clear();
-    scratch.reserve(polys.size());
-    for (const std::uint32_t k : keys) scratch.push_back(polys[k & 0xffffu]);
-    polys.swap(scratch);
-}
-
 void emit_model(const M12& t, std::uint32_t verts, std::int32_t nverts, std::uint32_t recs, std::int32_t nrecs,
                 std::uint8_t flag, std::vector<CarPoly>& out, bool wheel = false) {
     if (nverts <= 0 || nrecs <= 0 || nverts > 4096) return;
@@ -752,7 +733,6 @@ std::vector<CarPoly> near_car(const M12& t, std::uint32_t obj) {
     piece(0x06044670, false, -G<int>(obj + 0x50).get(), pt + 2);
     emit_model(t, G<uint>(0x06062144).get(), G<int>(0x060621f0).get(), G<uint>(0x060620f0).get(),
                G<int>(0x06062198).get(), flag, out);
-    sort_car_polys(out);
     return out;
 }
 
@@ -766,7 +746,6 @@ std::vector<CarPoly> far_car(const M12& t, std::uint32_t obj) {
     const std::uint32_t kind = G<byte>(0x06047fc4 + (obj - 0x06078900u) / 0x268u).get();
     emit_model(t, G<uint>(0x0606215c).get(), G<int>(0x06062208).get(), G<uint>(0x06062108).get(),
                G<int>(0x060621b0).get(), std::uint8_t(G<ushort>(0x06089e44 + 2 * kind).get()), out);
-    sort_car_polys(out);
     return out;
 }
 
@@ -1059,7 +1038,6 @@ void piece_begin(bool slave, std::uint32_t kind, std::uint8_t flag) {
     if (!r) return;
     std::vector<CarPoly> polys;
     emit_host(read_matrix(G<uint>(slave ? 0x0608a52c : 0x06089edc).get()), *r, flag, polys);
-    sort_car_polys(polys);
     g_cars.push_back(std::move(polys));
     g_car = int(g_cars.size()) - 1;
     g_piece = true;
@@ -1223,8 +1201,19 @@ void seal(std::uint32_t slave_from) {
     // it), as the game's per-polygon sort places a near-model car's polygons among the road's; a whole car put at
     // its first (farthest) record would let road and line polygons nearer than that cover it. A car that wrote no
     // record ties at the list's start.
-    std::vector<Placed> cars;
-    std::vector<const Polygon*> car_poly;  // (alongside `cars`)
+    // All polygons of a group share pos. One stable sort across the groups
+    // preserves emission order on ties, including groups with no game record.
+    // Sort references only, leaving the full polygons in their original storage.
+    struct CarRef {
+        std::uint64_t rank;
+        const Polygon* polygon;
+    };
+    static std::vector<CarRef> cars;
+    cars.clear();
+    const auto rank = [](std::uint16_t key, std::uint64_t pos) {
+        // pos is twice a 32-bit record index, plus at most one.
+        return (std::uint64_t(key) << 33) | pos;
+    };
     if (f.modern_ok && n > 0 && !g_cars.empty()) {
         std::vector<std::uint64_t> first(g_cars.size(), ~std::uint64_t(0));
         for (std::uint32_t idx = 0; idx < n; ++idx) {
@@ -1233,18 +1222,11 @@ void seal(std::uint32_t slave_from) {
         }
         for (std::size_t g = 0; g < g_cars.size(); ++g) {
             const std::uint64_t pos = first[g] == ~std::uint64_t(0) ? 0 : 2 * first[g] + 1;
-            for (const CarPoly& cp : g_cars[g]) cars.push_back({cp.key16, pos, nullptr}), car_poly.push_back(&cp.polygon);
+            for (const CarPoly& cp : g_cars[g]) cars.push_back({rank(cp.key16, pos), &cp.polygon});
         }
-        std::vector<std::size_t> perm(cars.size());
-        for (std::size_t k = 0; k < perm.size(); ++k) perm[k] = k;
-        std::stable_sort(perm.begin(), perm.end(), [&](std::size_t a, std::size_t b) {
-            return std::tie(cars[a].key, cars[a].pos) < std::tie(cars[b].key, cars[b].pos);
+        std::stable_sort(cars.begin(), cars.end(), [](const CarRef& a, const CarRef& b) {
+            return a.rank < b.rank;
         });
-        std::vector<Placed> sorted;
-        std::vector<const Polygon*> sorted_poly;
-        for (const std::size_t k : perm) sorted.push_back(cars[k]), sorted_poly.push_back(car_poly[k]);
-        cars = std::move(sorted);
-        car_poly = std::move(sorted_poly);
     }
     // Full draw distance: the host's far cells, drawn first (at the first command's place).
     std::uint32_t order = 0;
@@ -1278,9 +1260,8 @@ void seal(std::uint32_t slave_from) {
             }
             ++at;
         }
-        while (car_at < cars.size() &&
-               (i == n || std::tie(cars[car_at].key, cars[car_at].pos) < std::tie(key, pos))) {
-            Polygon p = *car_poly[car_at];
+        while (car_at < cars.size() && (i == n || cars[car_at].rank < rank(key, pos))) {
+            Polygon p = *cars[car_at].polygon;
             p.anchor = anchor;
             p.order = order++;
             f.polygons.push_back(p);
