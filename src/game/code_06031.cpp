@@ -45,7 +45,7 @@ void f_060316c4(Ptr<uint> a_, Ptr<uint> b_, int dist) {
         } else {
             if (G<int>(A + 0xc).get() - G<int>(B + 0xc).get() > 0x1638e) G<uint>(B) = G<uint>(B).get() | 0x08000000u;
             const std::uint32_t r3 = (G<uint>(A + 0x28).get() - std::uint32_t(a)) & 0xffff;
-            if ((r3 <= 0x4000 || r3 >= 0xc000) && rate::pay_once_pair(A, B)) {  // (once a tick at 60, D0007 step 9)
+            if ((r3 <= 0x4000 || r3 >= 0xc000) && rate::pair_impact(A, B)) {
                 G<uint>(B + 0x20) = G<uint>(A + 0x20).get();
                 const int share = int(f_06027552(G<int>(A + 0xc).get() - G<int>(B + 0xc).get(), f_06027344(int(r3))));
                 G<int>(B + 0xc) = G<int>(B + 0xc).get() + share;
@@ -65,7 +65,7 @@ void f_060316c4(Ptr<uint> a_, Ptr<uint> b_, int dist) {
                 G<uint>(A) = G<uint>(A).get() | 0x08000000u;
             }
             const std::uint32_t r3 = (G<uint>(B + 0x28).get() - std::uint32_t(a)) & 0xffff;
-            if ((r3 <= 0x4000 || r3 >= 0xc000) && rate::pay_once_pair(A, B)) {
+            if ((r3 <= 0x4000 || r3 >= 0xc000) && rate::pair_impact(A, B)) {
                 const std::uint32_t heading = G<uint>(B + 0x20).get();
                 G<uint>(A + 0x20) = heading;
                 G<uint>(A + 0x28) = heading;
@@ -158,7 +158,7 @@ void f_0603136e(Ptr<uint> a_, Ptr<uint> b_, int dist) {
                 G<uint>(A + 0x30) = G<uint>(B + 0x20).get();
                 G<uint>(B + 0x208) = 8;
             }
-            if (rate::pay_once_pair(A, B)) {  // (the speed share once a tick at 60, D0007 step 9)
+            if (rate::pair_impact(A, B)) {
                 const int s = f_06027344(int(r3));
                 const int share = sh2::fixmul(s, G<int>(B + 0xc).get() - G<int>(A + 0xc).get()) >> 1;
                 G<int>(A + 0xc) = G<int>(A + 0xc).get() + share;

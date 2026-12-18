@@ -299,7 +299,7 @@ int f_0601bbcc(int param_1, char param_2, uint param_3) {
 void f_0601bdec() {
     const std::uint32_t obj = G<uint>(0x0607e944).get();
     // At 60 (D0007): the forward scroll by thirds; the sideways one compares the heading once a tick.
-    G<uint>(0x06059f3c) = G<uint>(0x06059f3c).get() + uint(rate::third(f_06034fe0(32, G<int>(obj + 8).get()) + 1));
+    G<uint>(0x06059f3c) = G<uint>(0x06059f3c).get() + uint(rate::advance(0x06059f3c, f_06034fe0(32, G<int>(obj + 8).get()) + 1));
     if (!rate::full()) {
         if (G<uint>(0x06059f3c).get() > 80) G<uint>(0x06059f3c) = G<uint>(0x06059f3c).get() - 80;
         return;

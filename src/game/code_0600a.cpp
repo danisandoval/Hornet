@@ -247,8 +247,7 @@ void f_0600a8bc() {
 // 0x06030fc0(object 0, i, distance). The current object 0x0607e940 is i in the first part, object 0 in the second.
 void f_0600a914() {
     if (G<uint>(0x0607eae0).get() != 0) return;
-    // At 60 (D0007 step 9) the contacts run every sub-step, as the cars move: the pushes (the overlap, geometric) at
-    // every sub-step that finds one; the speed shares and hits once a tick per pair (rate::pay_once_pair).
+    // Resolve overlap every field. Each contact owns its impulse clock.
     const std::uint32_t count = G<uint>(0x0607ea98).get();
     auto distance = [](std::uint32_t p, std::uint32_t q) {
         int dx = G<int>(q + 0x10).get() - G<int>(p + 0x10).get();
@@ -299,7 +298,7 @@ void f_0600afb2() {
     f_06027080();
     // (+0x14; at 60 a course-following car stands on the drawn road, D0007 step 14)
     f_060270f2(G<uint>(obj + 0x10).get(), uint(rate::drawn_height(obj)), G<uint>(obj + 0x18).get());
-    f_060271a2(0x8000 + rate::drawn_yaw(obj));  // (+0x20; at 60 smooth through corners, D0007 step 12)
+    f_060271a2(0x8000 + G<int>(obj + 0x20).get());
     f_060271ee(-G<int>(obj + 0x24).get());
     const int table = G<int>(0x0605bdcc + 4u * G<ushort>(0x06063f46).get()).get();
     int heading;

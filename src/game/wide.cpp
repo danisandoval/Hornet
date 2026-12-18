@@ -944,7 +944,7 @@ const Tilt& drawn_tilt(std::uint32_t obj) {
 void pose_at(std::uint32_t obj, std::int32_t y, const Tilt& tilt, M12& t) {
     t = g_camera;
     translate(t, G<int>(obj + 0x10).get(), y + G<int>(obj + 0x1b4).get(), G<int>(obj + 0x18).get());
-    turn_y(t, 0x8000 + rate::drawn_yaw(obj));  // (+0x20; at 60 smooth through corners, D0007 step 12)
+    turn_y(t, 0x8000 + G<int>(obj + 0x20).get());
     rotate_columns(t, 0, 1, sine(-tilt.roll), sine(-tilt.roll + 0x4000));
     turn_x(t, -tilt.pitch);
     if (G<int>(obj + 0x1bc).get() + G<int>(obj + 0xb8).get() != 0) {

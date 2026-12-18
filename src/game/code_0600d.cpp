@@ -459,7 +459,6 @@ void f_0600dd88(int n) {
 // 0x0600df66: the object update after the goal: 0x060786ca (halfword) = the object count 0x0607ea98 / 2 (arithmetic);
 // the player by 0x06083261 (0: 0x0600e410, 1 or 2: 0x0600e47c), then the others (0x0600e0c0, a tail call).
 void f_0600df66() {
-    if (rate::thirds()) follow_none();  // (every sub-step at 60, as 0x0600de40)
     G<short>(0x060786ca) = short(G<int>(0x0607ea98).get() >> 1);
     const std::uint8_t mode = G<byte>(0x06083261);
     if (mode == 0) f_0600e410();
@@ -472,7 +471,6 @@ void f_0600df66() {
 void f_0600de40() {
     // At 60 (D0007 step 10) every object here is driven by the course line, the player's too, and steps every
     // sub-step as the race's computer cars (step 9): the motion by thirds, the bookkeeping on sub-step 0.
-    if (rate::thirds()) follow_none();
     G<ushort>(0x060786ca) = ushort(G<int>(0x0607ea98).get() >> 1);
     f_0600e410();
     f_0600e0c0();
@@ -481,7 +479,6 @@ void f_0600de40() {
 // 0x0600de54: the object update of an intro frame: as 0x0600de40, with 0x0607e940 = the player's object and the
 // player held at the start (0x0600e99c) before the others (0x0600e0c0, a tail call).
 void f_0600de54() {
-    if (rate::thirds()) follow_none();  // (every sub-step at 60, as 0x0600de40)
     G<ushort>(0x060786ca) = ushort(G<int>(0x0607ea98).get() >> 1);
     G<uint>(0x0607e940) = G<uint>(0x0607e944).get();
     f_0600e99c();

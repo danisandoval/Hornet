@@ -46,3 +46,6 @@ spe_test(test_rate "quick;game")
 target_link_libraries(test_rate PRIVATE spe_game)
 spe_test(test_input "quick;app")
 target_sources(test_input PRIVATE ${CMAKE_SOURCE_DIR}/src/app/input_script.cpp)
+add_test(NAME test_pit_finish COMMAND ${CMAKE_COMMAND} -DHORNET=$<TARGET_FILE:hornet>
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/pit_finish.cmake)
+set_tests_properties(test_pit_finish PROPERTIES LABELS "data;game;app" SKIP_REGULAR_EXPRESSION "No disc" TIMEOUT 120)

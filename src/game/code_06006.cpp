@@ -101,16 +101,8 @@ void f_0600629c() {
 namespace {
 
 // The words one step of 0x060064f2's view zoom moves: the distance, the angle, the height, the low view's and the
-// sky's (Machine::Rate::zoom[1..5]).
+// sky's (step[1..5]).
 constexpr std::uint32_t kZoomWords[5] = {0x06063e24, 0x06063e34, 0x06063e28, 0x06063e30, 0x06063e2c};
-
-// Applies part k (0 to 2) of the tick's zoom step; the step itself when steps are not thirds.
-void zoom_part(const std::array<std::int32_t, 6>& step, int k) {
-    for (int i = 0; i < 5; ++i)
-        if (step[i + 1] != 0)
-            G<int>(kZoomWords[i]) = G<int>(kZoomWords[i]).get() +
-                                    (rate::thirds() ? rate::third_of(step[i + 1], k) : step[i + 1]);
-}
 
 // 0x060064f2's choice of step from the distance d and its target t: the band it is in (0x06063e1c) and the deltas,
 // or none (at the target the view 0x06063e1c = 0x06063e20; in at 0 or below 0x06063e1c = 0; out at 0x178000 or
@@ -151,31 +143,16 @@ bool zoom_choose(int d, int t, int sky, std::array<std::int32_t, 6>& step) {
     return true;
 }
 
-// One call's zoom. At the original rate the step chosen is taken whole. At 60 (D0007) the step is chosen on sub-step
-// 0 as the 20 Hz tick's and spread over its three steps by thirds (Machine::Rate::zoom), so the tick's end lands on
-// the original's values and bands; a step another writer cut short (the distance not where its last part left it)
-// is dropped, and one whose later parts no call took (a spin, the pit camera) is finished on the next sub-step 0.
+// Re-evaluate the distance band and the requested view on every update.
 void zoom(int d, int t, int sky) {
     std::array<std::int32_t, 6> step{};
-    if (!rate::thirds()) {
-        if (zoom_choose(d, t, sky, step)) zoom_part(step, 0);
-        return;
+    if (!zoom_choose(d, t, sky, step)) return;
+    for (int i = 0; i < 5; ++i) {
+        const int v = step[i + 1];
+        if (!v) continue;
+        const int delta = rate::thirds() ? rate::state().motion.zoom[i].advance(v) : v;
+        G<int>(kZoomWords[i]) = G<int>(kZoomWords[i]).get() + delta;
     }
-    sat::Machine::Rate& r = rate::state();
-    const bool intact = r.zoom_done < 3 && G<int>(0x06063e24).get() == r.zoom_at;
-    if (rate::sub() == 0) {
-        if (intact)
-            for (int k = r.zoom_done; k < 3; ++k) zoom_part(r.zoom, k);
-        r.zoom_done = 3;
-        if (!zoom_choose(G<int>(0x06063e24), t, sky, step)) return;
-        r.zoom = step;
-    } else {
-        if (!intact || r.zoom_done != rate::sub()) return;
-        G<uint>(0x06063e1c) = std::uint32_t(r.zoom[0]);
-    }
-    zoom_part(r.zoom, rate::sub());
-    r.zoom_done = std::uint8_t(rate::sub() + 1);
-    r.zoom_at = G<int>(0x06063e24);
 }
 
 }  // namespace

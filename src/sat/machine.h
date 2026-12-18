@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "sat/memory.h"
+#include "sat/motion.h"
 #include "snd/driver.h"
 
 namespace spe::sat {
@@ -140,29 +141,20 @@ public:
         std::vector<std::array<std::uint8_t, 8>> sub_record;
         std::array<std::uint8_t, 8> replay_sub{};  // the replaying car's entry for this tick (taken on sub-step 0)
         std::uint32_t record_slot = 0, replay_slot = 0;  // this tick's record index of the recording / replaying car
-        std::array<std::uint64_t, 40> paid{};  // per car slot, the contacts paid this tick (game::rate::pay_once)
+        Motion motion{};
         // The main loop's passes (a host count for the test tools; the game's own 0x0607ebc8 counts ticks at 60).
         std::uint32_t passes = 0;
-        std::int32_t spin_target = 0, spin_diff = 0;  // the player's spin-out yaw +0x1d8: the tick's sample, its step
+        // The player's steering response (Hornet 0x0602d43c, D0007 "Handling at 60"): the yaw step +0x154 as each of
+        // the last three sub-steps' geometry left it (the rear slip reads it a tick late, as the 20 Hz step does), and
+        // the front slip's target at the last step; both stand for the field `steer_field` (0: none), and are taken
+        // afresh when the step before was not the field before (a new race, the pause, the original rate, a crash).
+        std::array<std::int32_t, 3> yaw_late{};
+        std::int32_t front_target = 0;
+        std::uint64_t steer_field = 0;
         std::uint16_t effect_edge = 0;  // the pad edges of sub-steps 1 and 2 for the effects' tick (Hornet 0x0601712c)
-        int dspeed = 0;  // this step's change of the player's speed (Hornet 0x0602d814 to the move; not saved)
-        // The pose moves of the objects stepped in whole ticks (Hornet: the other cars, game::rate::Follow), spread
-        // over the tick's three steps: per object slot the tick's change of the pose words.
-        std::array<std::array<std::int32_t, 8>, 40> follow{};
-        // The same for the race end's effect sprites (Hornet 0x0601712c): per sprite record the tick's change of its
-        // eight corner words.
-        std::array<std::array<std::int16_t, 8>, 12> sprite_follow{};
-        // The chase camera's view zoom (Hornet 0x060064f2) in thirds: the tick's step chosen on sub-step 0 (the band
-        // 0x06063e1c names, then the steps of the distance 0x06063e24, the angle 0x06063e34, the height 0x06063e28,
-        // the low view's 0x06063e30 and the sky's 0x06063e2c), its parts applied (0 to 3) and the distance after
-        // the last one (another writer of the distance drops the rest).
-        std::array<std::int32_t, 6> zoom{};
-        std::uint8_t zoom_done = 3;
-        std::int32_t zoom_at = 0;
         // The host's new choice of tick (the settings menu; 0 = none), taken when a scene outside a race starts (so a
         // race runs at one rate from its intro to its end; not saved).
         std::uint8_t next_tick = 0;
-        bool whole = false;    // within game::rate::WholeTicks (a scope inside a step; not saved)
     } rate;
 
     // Run control: the runner stops at this field (0 = never) by throwing StopRun out of vblank().

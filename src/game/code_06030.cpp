@@ -16,19 +16,19 @@ void pedals(std::uint32_t obj, bool gas, bool brake) {
     int pressed = 1;
     if (gas) {
         G<int>(obj + 0x6c) = 1;
-        if (G<int>(obj + 0x74).get() <= 0xb8) G<int>(obj + 0x74) = G<int>(obj + 0x74).get() + rate::third(4);
+        if (G<int>(obj + 0x74).get() <= 0xb8) G<int>(obj + 0x74) = G<int>(obj + 0x74).get() + rate::integrate(obj, &rate::Car::throttle, 4);
     } else {
         pressed = 0x38;
-        G<int>(obj + 0x74) = std::max(G<int>(obj + 0x74).get() - rate::third(2), 0x38);
+        G<int>(obj + 0x74) = std::max(G<int>(obj + 0x74).get() - rate::integrate(obj, &rate::Car::throttle, 2), 0x38);
         G<int>(obj + 0x6c) = 0;
     }
     const int b = G<int>(obj + 0x90);
     G<int>(obj + 0x8c) = b;
     if (brake) {
         G<int>(obj + 0x88) = pressed;
-        G<int>(obj + 0x90) = b <= 0xb8 ? b + rate::third(5) : b;
+        G<int>(obj + 0x90) = b <= 0xb8 ? b + rate::integrate(obj, &rate::Car::brake, 5) : b;
     } else {
-        G<int>(obj + 0x90) = std::max(b - rate::third(5), 0x38);
+        G<int>(obj + 0x90) = std::max(b - rate::integrate(obj, &rate::Car::brake, 5), 0x38);
         G<int>(obj + 0x88) = 0;
     }
 }
@@ -91,10 +91,14 @@ void f_060302c6() {
 // 0x06030a06: the current object's (0x0607e940) halfword timer +0x250 counts down; when it reaches 0, +0x80 is set to
 // 0xffff0000 and, if flag 0x00200000 of the word at +0x160 is set, +0x1e4 = +0x1ec and +0x28 = +0x30.
 void f_06030a06() {
-    if (!rate::full()) return;  // (a count of ticks: sub-step 0 at 60, D0007)
     const std::uint32_t obj = G<uint>(0x0607e940);
     short timer = G<short>(obj + 0x250).get();
     if (timer == 0) return;
+    // The original decrements before spin_move reads the drag curve.
+    // Enter sample 9 on the first update after impact, then spend 50 ms
+    // on each sample. A new hit restarts the curve at any replay phase.
+    if (timer == 10 && rate::thirds()) rate::state().motion.timers.erase(obj + 0x250);
+    else if (!rate::elapsed(obj + 0x250, timer)) return;
     G<short>(obj + 0x250) = --timer;
     if (timer != 0) return;
     G<uint>(obj + 0x80) = 0xffff0000;
@@ -275,8 +279,8 @@ void f_06030dfe(int side, int hard, int angle, int dist) {
     G<int>(obj + 0x18) = z + sh2::fixmul(c, amount);
     const std::int16_t k = G<short>(obj + 0x7c).get();
     const std::int32_t m = k >= 8 ? 0xc000 : k >= 6 ? 0xfae1 : 0xdeb8;
-    // (At 60, D0007 step 9: the contact runs every sub-step, its loss once a tick, whole.)
-    if (rate::pay_once(obj, 63)) G<int>(obj + 0xc) = sh2::fixmul(m, G<int>(obj + 0xc).get());
+    // A scrape starts its own loss interval on contact.
+    if (rate::impact(obj, 63)) G<int>(obj + 0xc) = sh2::fixmul(m, G<int>(obj + 0xc).get());
 }
 
 // 0x06030a9c (a continuation of 0x0603053c; r7 = the probe, r6 = its angle): all four probes on a wall face. The
@@ -291,7 +295,7 @@ void f_06030a9c(Ptr<int> probe, int angle) {
     G<uint>(obj + 0x214) = G<uint>(obj + 0x214).get() | 0xcc;
     const WallLine w = wall_line(G<short>(probe.addr + 14).get());
     if (G<short>(0x06030fbe).get() != 0) G<uint>(obj) = G<uint>(obj).get() | 0x08000000;
-    else if (rate::pay_once(obj, 62)) f_06008460(0);  // (the hit once a tick at 60, D0007 step 9)
+    else if (rate::impact(obj, 62)) f_06008460(0);
     G<ushort>(0x06030fbc) = ushort(heading);
     f_06030dfe(0, 0, angle, wall_dist(obj, w));
 }
@@ -366,9 +370,9 @@ void f_06030b68(int index, int angle, Ptr<int> probe) {
 
 // 0x06030ee0: the current object's halfword +0x150 counts down to 0.
 void f_06030ee0() {
-    if (!rate::full()) return;  // (a count of ticks: sub-step 0 at 60, D0007)
     const std::uint32_t obj = G<uint>(0x0607e940);
-    if (G<short>(obj + 0x150).get() > 0) G<short>(obj + 0x150) = short(G<short>(obj + 0x150).get() - 1);
+    const int timer = G<short>(obj + 0x150);
+    if (timer > 0 && rate::elapsed(obj + 0x150, timer)) G<short>(obj + 0x150) = short(timer - 1);
 }
 
 // 0x06030fc0 (r4 = the player's car A, r5 = another car B, r6 = the caller's distance measure): the contact of the
@@ -427,8 +431,8 @@ void f_06030fc0(Ptr<uint> a_, Ptr<uint> b_, int dist) {
         if (amount <= 0) return;
     }
     const std::uint32_t headings = (G<uint>(A + 0x28).get() - G<uint>(B + 0x28).get()) & 0xffff;
-    // (At 60, D0007 step 9: the contact every sub-step, its hit and speed share once a tick: `pay`.)
-    const bool pay = rate::pay_once_pair(A, B);
+    // The impulse and sound share a per-pair contact clock.
+    const bool pay = rate::pair_impact(A, B);
     auto hit = [&](uint held) {
         G<uint>(B) = G<uint>(B).get() | 0x08000000u;
         const uint left = pay ? f_06008460(held) : held;

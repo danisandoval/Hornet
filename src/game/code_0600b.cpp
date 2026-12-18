@@ -151,7 +151,7 @@ void f_0600b6a0() {
         // (+0x14; at 60 a course-following car stands on the drawn road, D0007 step 14)
         f_06026e2e(G<uint>(obj + 0x10).get(), uint(rate::drawn_height(obj)) + G<uint>(obj + 0x1b4).get(),
                    G<uint>(obj + 0x18).get());
-        f_06026ede(0x8000 + rate::drawn_yaw(obj));  // (+0x20; at 60 smooth through corners, D0007 step 12)
+        f_06026ede(0x8000 + G<int>(obj + 0x20).get());
         f_06026f2a(-G<int>(obj + 0x24).get());
         f_06026e94(-G<int>(obj + 0x1c).get());
         if (G<int>(obj + 0x1bc).get() + G<int>(obj + 0xb8).get() != 0) {
@@ -211,7 +211,7 @@ void f_0600b914() {
         // (+0x14; at 60 a course-following car stands on the drawn road, D0007 step 14)
         f_060270f2(G<uint>(obj + 0x10).get(), uint(rate::drawn_height(obj)) + G<uint>(obj + 0x1b4).get(),
                    G<uint>(obj + 0x18).get());
-        f_060271a2(0x8000 + rate::drawn_yaw(obj));  // (+0x20; at 60 smooth through corners, D0007 step 12)
+        f_060271a2(0x8000 + G<int>(obj + 0x20).get());
         f_060271ee(-G<int>(obj + 0x24).get());
         f_06027158(-G<int>(obj + 0x1c).get());
         if (G<int>(obj + 0x1bc).get() + G<int>(obj + 0xb8).get() != 0) {
@@ -268,10 +268,10 @@ void crash_zoom(std::uint32_t obj) {
     const int spin = G<int>(obj + 0x1bc);
     if (spin > 48) return;
     if (spin > 40) {
-        G<int>(0x06063e24) = G<int>(0x06063e24).get() - rate::third(0x2c00);  // (thirds at 60, D0007)
+        G<int>(0x06063e24) = G<int>(0x06063e24).get() - rate::advance(0x06063e24, 0x2c00);  // (thirds at 60, D0007)
     } else if (spin > 16) {
     } else if (spin > 8) {
-        G<int>(0x06063e24) = G<int>(0x06063e24).get() + rate::third(0x2c00);
+        G<int>(0x06063e24) = G<int>(0x06063e24).get() + rate::advance(0x06063e24, 0x2c00);
     } else if (spin == 8 || spin == 7) {
         G<uint>(0x06063e1c) = 2;
         G<uint>(0x06059f30) = 1;

@@ -1,6 +1,7 @@
 // 0x06008000-0x06008FFF: the scene handlers of the table at 0x0600307c (D0002).
 #include "game/functions.h"
 #include "game/rate.h"
+#include "sat/machine.h"
 
 namespace spe::game {
 
@@ -12,30 +13,16 @@ namespace spe::game {
 // cleared (bit fields of the word at the object, 0x06034f78).
 void f_060081f4() {
     const std::uint32_t obj = G<uint>(0x0607e944);
-    // At 60 (D0007): the kick's count and its curve step once a tick, the yaw +0x1d8 moving to the tick's sample by
-    // thirds (sub-step 2 holds it), its speed loss by thirds.
-    sat::Machine::Rate& r = rate::state();
-    if (rate::thirds() && !rate::full() && r.spin_diff != 0) {
-        G<int>(obj + 0x1d8) = G<int>(obj + 0x1d8).get() + rate::third_of(r.spin_diff, rate::sub());
-        if (rate::sub() == 2) G<int>(obj + 0x1d8) = r.spin_target, r.spin_diff = 0;
-    }
     if (G<uint>(obj + 0xb8).get() != 0) {
         G<uint>(0x0607ebd4) = 0x46;
-        G<int>(obj + 0xc) = G<int>(obj + 0xc).get() - rate::third(0xe3);
-        if (rate::full()) {
+        G<int>(obj + 0xc) = G<int>(obj + 0xc).get() - rate::integrate(obj, &rate::Car::kick, 0xe3);
+        if (rate::elapsed(obj + 0xb8, G<int>(obj + 0xb8))) {
             const std::uint32_t old = G<uint>(obj + 0xb8);
             G<uint>(obj + 0xb8) = old - 1;
             const std::uint32_t table = (G<byte>(obj).get() & 0x40) != 0 ? 0x0604540c : 0x0604546c;
             const int v = G<short>(table + (0x30 - old) * 2).get();
             const int target = G<int>(obj + 0x1dc).get() < 0 ? v : -v;
-            if (rate::thirds()) {
-                const int start = G<int>(obj + 0x1d8);
-                r.spin_target = target;
-                r.spin_diff = std::int16_t(std::uint16_t(target - start));
-                G<int>(obj + 0x1d8) = start + rate::third_of(r.spin_diff, 0);
-            } else {
-                G<int>(obj + 0x1d8) = target;
-            }
+            G<int>(obj + 0x1d8) = target;
         }
     } else if (G<int>(obj + 8).get() >= 20 && G<uint>(obj + 0xbc).get() == 0) {
         const std::uint8_t flags = G<byte>(obj);
@@ -55,18 +42,8 @@ void f_060081f4() {
 // +0x1dc = -1 or 1, 0x0607ebe0 = the object, +0xd4 = 40). Last, flags 0x10 and 0x20 are cleared (0x06034f78).
 void f_06008318() {
     const std::uint32_t obj = G<uint>(0x0607e940);
-    if (!rate::full()) {
-        // At 60 (D0007 step 9) the count, the start and the flags once a tick, on sub-step 0; between, the yaw +0x1d8
-        // moves towards the next tick's sample by thirds.
-        const std::uint32_t count = G<uint>(obj + 0xb8).get();
-        if (count != 0) {
-            const int a = G<short>(0x060453cc + count * 2).get(), b = G<short>(0x060453cc + (count - 1) * 2).get();
-            const int v = a + (b - a) * rate::sub() / 3;
-            G<int>(obj + 0x1d8) = G<int>(obj + 0x1dc).get() > 0 ? v : -v;
-        }
-        return;
-    }
     if (G<uint>(obj + 0xb8).get() != 0) {
+        if (!rate::elapsed(obj + 0xb8, G<int>(obj + 0xb8))) return;
         const std::uint32_t count = G<uint>(obj + 0xb8).get() - 1;
         G<uint>(obj + 0xb8) = count;
         const int v = G<short>(0x060453cc + count * 2).get();
@@ -470,6 +447,26 @@ void f_06008e48() {
     if (G<uint>(0x0605ad10).get() != 0xd) f_06018e70();
 }
 
+namespace {
+
+// (Hornet, B0002) On the Saturn the course load below reads the disc for about 297 fields (oracle race_finish: scene
+// 0xe 8003-8300), while "GENTLEMEN, START YOUR ENGINES!" (SLCTD, posted by 0x0600fdfe 60 fields before) plays on;
+// the port reads it at once and the load's sound data (0x06018ff8) cut the voice short. From the selection (not a
+// restart from the pause, 0x0605ad08 = 1, with the race's sounds playing) the port waits field by field, the
+// picture held, until no sound-chip slot sounds, at most the Saturn's 297 fields (the voice and its fade: ~195).
+void wait_for_announcer() {
+    if (G<uint>(0x0605ad08).get() != 0) return;
+    const auto sounding = [] {
+        const snd::Scsp& chip = sat::machine().sound.chip();
+        for (int s = 0; s < 32; ++s)
+            if (chip.slot(s).sounding) return true;
+        return false;
+    };
+    for (int n = 0; n < 297 && sounding(); ++n) f_06026ce0();
+}
+
+}  // namespace
+
 // 0x06008ebc: scene 14, the race's set-up after the selection screens: the VDP1 reset (0x0600a0c0); one player
 // (0x06078634 = 1, 0x06078635 = 0), 0x0607ed88 = 8; the view (0x06078648 = 0..3) from pad 1's held buttons against the
 // four view keys 0x06078656..0x0607865c when 0x0607865e is 0x8000, 0x0605ad08 is 0 and the karaoke flag 0x0605ab18 is
@@ -479,6 +476,7 @@ void f_06008e48() {
 // text (0x06005788, 0x0601e100), the karaoke text (0x060268b0(1)); then the scene word to 0xf, flag 0x40000000 in
 // 0x0605b6d8, a frame waited, the cue 0x0605a016 = 3 and 0x0607864a = 0.
 void f_06008ebc() {
+    wait_for_announcer();
     f_0600a0c0();
     G<byte>(0x06078635) = 0;
     G<byte>(0x06078634) = 1;

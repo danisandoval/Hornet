@@ -36,4 +36,14 @@ std::uint64_t ease_q32(std::int32_t k) {
     return r;
 }
 
+Follow follow_q32(std::int32_t k) {
+    static std::unordered_map<std::int32_t, Follow> cache;
+    const auto it = cache.find(k);
+    if (it != cache.end()) return it->second;
+    const double q = 1.0 - double(k) / 65536.0, c = std::cbrt(q);
+    const Follow r{q32(c), q32(3.0 * q * (1.0 - c) / (1.0 - q))};
+    cache.emplace(k, r);
+    return r;
+}
+
 }  // namespace spe::game::rate

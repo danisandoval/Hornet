@@ -286,7 +286,7 @@ void draw_record(int screen, std::uint32_t offset, int cell, int bank) {
 void f_060127e0() {
     G<uint>(0x0605b714) = G<uint>(0x060788f8).get();
     G<uint>(0x0605b6d8) = G<uint>(0x0605b6d8).get() | 0x80;
-    G<uint>(0x060788f8) = G<uint>(0x060788f8).get() + rate::third(0x4cccc);  // (a rate: thirds at 60, D0007)
+    G<uint>(0x060788f8) = G<uint>(0x060788f8).get() + rate::advance(0x060788f8, 0x4cccc);  // (a rate: thirds at 60, D0007)
     const int section = G<int>(G<uint>(0x0607e944).get() + 0x1ec);
     const Ptr<char> blank(0x0605acdd);
     constexpr short kClear = -0x1000;  // 0xf000

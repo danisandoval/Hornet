@@ -61,15 +61,11 @@ Snapshot save_snapshot(Machine& m) {
     s.rate_record_slot = m.rate.record_slot;
     s.rate_replay_slot = m.rate.replay_slot;
     s.rate_effect_edge = m.rate.effect_edge;
-    s.rate_spin_target = m.rate.spin_target;
-    s.rate_paid = m.rate.paid;
+    s.rate_motion = m.rate.motion;
     s.rate_passes = m.rate.passes;
-    s.rate_spin_diff = m.rate.spin_diff;
-    s.rate_follow = m.rate.follow;
-    s.rate_sprite_follow = m.rate.sprite_follow;
-    s.rate_zoom = m.rate.zoom;
-    s.rate_zoom_done = m.rate.zoom_done;
-    s.rate_zoom_at = m.rate.zoom_at;
+    s.rate_yaw_late = m.rate.yaw_late;
+    s.rate_front_target = m.rate.front_target;
+    s.rate_steer_field = m.rate.steer_field;
     for (const StatePart& p : parts()) s.parts.push_back(p.save());
     return s;
 }
@@ -99,15 +95,11 @@ void load_snapshot(Machine& m, const Snapshot& s) {
     m.rate.record_slot = s.rate_record_slot;
     m.rate.replay_slot = s.rate_replay_slot;
     m.rate.effect_edge = s.rate_effect_edge;
-    m.rate.spin_target = s.rate_spin_target;
-    m.rate.paid = s.rate_paid;
+    m.rate.motion = s.rate_motion;
     m.rate.passes = s.rate_passes;
-    m.rate.spin_diff = s.rate_spin_diff;
-    m.rate.follow = s.rate_follow;
-    m.rate.sprite_follow = s.rate_sprite_follow;
-    m.rate.zoom = s.rate_zoom;
-    m.rate.zoom_done = s.rate_zoom_done;
-    m.rate.zoom_at = s.rate_zoom_at;
+    m.rate.yaw_late = s.rate_yaw_late;
+    m.rate.front_target = s.rate_front_target;
+    m.rate.steer_field = s.rate_steer_field;
     for (std::size_t i = 0; i < parts().size() && i < s.parts.size(); ++i) parts()[i].load(s.parts[i].get());
 }
 

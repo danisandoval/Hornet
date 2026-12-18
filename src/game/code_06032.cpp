@@ -159,7 +159,8 @@ int crew_frame_step(uint obj) {
 }  // namespace
 
 void f_0603253c(uint obj) {
-    if (!rate::full()) return;  // (ticks at 60, D0007 step 11; the pose goes between, 0x06032e6c)
+    // The pose is read before this call. Consume the sample only after its full duration.
+    if (!rate::last()) return;
     G<int>(obj + 0x2c4) = G<int>(obj + 0x2c4).get() + crew_frame_step(obj);
 }
 
@@ -246,23 +247,6 @@ void f_06032e6c(uint obj) {
     const std::uint32_t src =
         G<uint>(obj + 0x2cc).get() + std::uint32_t(int(std::int16_t(G<uint>(obj + 0x2c4).get())) * 0x44);
     for (std::uint32_t i = 0; i < 17; ++i) G<uint>(obj + 0x10 + i * 4) = G<uint>(src + i * 4).get();
-    // At 60 (D0007 step 11): sub-step 0 draws the tick's frame (read before its step, as the 20 Hz game); sub-steps 1
-    // and 2 draw a third and two thirds of the way on to the frame the step reached (the next tick's): the place as
-    // words, the angles (+0x1c..+0x53) as halfwords the short way round.
-    const int sub = rate::sub();
-    const int step = crew_frame_step(obj);
-    if (sub == 0 || step == 0) return;
-    const std::uint32_t was = G<uint>(obj + 0x2cc).get() +
-                              std::uint32_t(int(std::int16_t(G<uint>(obj + 0x2c4).get() - std::uint32_t(step))) * 0x44);
-    for (std::uint32_t i = 0; i < 3; ++i) {
-        const std::int64_t a = G<int>(was + i * 4).get(), b = G<int>(src + i * 4).get();
-        G<int>(obj + 0x10 + i * 4) = std::int32_t(a + (b - a) * sub / 3);
-    }
-    for (std::uint32_t h = 0x0c; h < 0x44; h += 2) {
-        const int a = G<short>(was + h).get();
-        const int d = std::int16_t(G<short>(src + h).get() - a);
-        G<short>(obj + 0x10 + h) = short(a + d * sub / 3);
-    }
 }
 
 // 0x06032ea4: a crew member's tools by the flags +0xe (none of 0x1c: nothing): at its place turned by +0xc, flag 4 a

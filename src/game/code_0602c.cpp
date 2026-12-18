@@ -179,13 +179,11 @@ void f_0602c8e2() {
         else if ((G<uint>(obj + 0x12c).get() & 4) != 0 && G<int>(obj + 0x40).get() >= 0) hit = true;
         if (hit) G<short>(obj + 0x16c) = 20;
     }
-    // At 60 (D0007) the timers count ticks (sub-step 0); the caps and settings they hold apply at every step, the
-    // one-off scalings (+0x16e, +0x172) once a tick.
-    const bool tick = rate::full();
     int n = G<short>(obj + 0x16a);
-    if (sliding && tick) ++n;
+    if (sliding && !rate::thirds()) ++n;
     if (n >= 0) {
-        G<short>(obj + 0x16a) = short(tick ? n - 1 : n);
+        if ((!sliding || !rate::thirds()) && rate::elapsed(obj + 0x16a, n + 1))
+            G<short>(obj + 0x16a) = short(n - 1);
         const auto hi = [](int v) { return int((std::int64_t(v) * v) >> 32); };
         const int drive = G<int>(obj + 0x11c);
         const int share = f_0602eccc(hi(G<int>(obj + 0x64)) + hi(G<int>(obj + 0x144)), hi(drive));
@@ -201,22 +199,23 @@ void f_0602c8e2() {
     }
     n = G<short>(obj + 0x16c);
     if (n >= 0) {
-        if (tick) G<short>(obj + 0x16c) = short(n - 1);
+        if (rate::elapsed(obj + 0x16c, n + 1)) G<short>(obj + 0x16c) = short(n - 1);
         G<short>(obj + 0x168) = 0;
     }
     n = G<short>(obj + 0x16e);
-    if (n > 0 && tick) {
-        G<short>(obj + 0x16e) = short(n - 1);
-        G<short>(obj + 0x144) = short(f_06027552(G<int>(obj + 0x144), 0x00011999));
+    if (n > 0) {
+        if (rate::elapsed(obj + 0x16e, n)) G<short>(obj + 0x16e) = short(n - 1);
+        if (rate::thirds()) G<int>(obj + 0x144) = rate::scale(0x11999, G<int>(obj + 0x144));
+        else G<short>(obj + 0x144) = short(f_06027552(G<int>(obj + 0x144), 0x00011999));
     }
     n = G<short>(obj + 0x170);
     if (n > 0) {
-        if (tick) G<short>(obj + 0x170) = short(n - 1);
+        if (rate::elapsed(obj + 0x170, n)) G<short>(obj + 0x170) = short(n - 1);
         G<int>(obj + 0x144) = 0x09d80000;
     }
     n = G<short>(obj + 0x172);
     if (n > 0) {
-        if (tick) {
+        if (rate::elapsed(obj + 0x172, n)) {
             G<short>(obj + 0x172) = short(n - 1);
             if (!rate::thirds()) G<int>(obj + 0x144) = G<int>(obj + 0x144).get() >> 1;  // (at 60: 0x0602c690)
         }
@@ -224,7 +223,7 @@ void f_0602c8e2() {
     }
     n = G<short>(obj + 0x174);
     if (n > 0) {
-        if (tick) G<short>(obj + 0x174) = short(n - 1);
+        if (rate::elapsed(obj + 0x174, n)) G<short>(obj + 0x174) = short(n - 1);
         const int d = G<int>(obj + 0x11c);
         if (d >= 0) G<int>(obj + 0xf4) = -d;
     }
@@ -351,7 +350,7 @@ void f_0602ccec() {
     } else {
         g = 0x2b85;
     }
-    if (cut >= 0) G<int>(obj + 0x110) = cut - rate::third(0x5c2);
+    if (cut >= 0) G<int>(obj + 0x110) = cut - rate::integrate(obj, &rate::Car::spin, 0x5c2);
     G<int>(obj + 0x10c) = g;
     G<int>(obj + 0xc0) = c0;
 }
@@ -400,10 +399,13 @@ void f_0602cdf6() {
             }
         }
     }
-    // At 60 (D0007): the heading turns by a third of the tick's yaw (+0x154 keeps the tick's, a rate); the side forces
-    // take the turn of the travel direction as a per-tick one; the easings by their cube roots; the road's pull by
-    // thirds once it held for two ticks.
-    G<int>(obj + 0x30) = std::int16_t(G<int>(obj + 0x30).get() + rate::third(yaw));
+    // The original integrates the end rate over 50 ms. For a linear
+    // change in yaw rate the difference between the two right endpoint
+    // rules is one field times the rate change. Keep +154 and the tyre
+    // load free of this integration correction.
+    const int change = rate::thirds() ? yaw - G<int>(obj + 0x154).get() : 0;
+    const int rotation = rate::integrate(obj, &rate::Car::yaw, yaw + change);
+    G<int>(obj + 0x30) = std::int16_t(G<int>(obj + 0x30).get() + rotation);
     G<int>(obj + 0x154) = yaw;
     if (rear == front) dir = front;
     int slip = dir - quarter;
@@ -412,7 +414,7 @@ void f_0602cdf6() {
     const int travel = std::int16_t(G<int>(obj + 0x30).get() + slip);
     const int old = G<int>(obj + 0x28);
     G<int>(obj + 0x28) = travel;
-    const int turn = rate::thirds() ? rate::thrice(int(std::int16_t(travel - old))) : travel - old;
+    const int turn = rate::thirds() ? rate::thrice(int(std::int16_t(travel - old))) - change : travel - old;
     int side = int(f_06027552(G<int>(obj + 0xc), f_06027348(turn)));
     side = int(f_06027552(int(f_06027552(side, 0x0028d0fa)), 0x03200000));
     const int s60 = G<int>(obj + 0x60), s64 = G<int>(obj + 0x64);
@@ -443,9 +445,9 @@ void f_0602cdf6() {
             return;
         }
     }
-    const int count = G<int>(obj + 0x258).get() + (rate::full() ? 1 : 0);
+    const int count = G<int>(obj + 0x258).get() + 1;
     G<int>(obj + 0x258) = count;
-    if (count < 2) return;
+    if (count < (rate::thirds() ? 4 : 2)) return;  // Start pulling after 50 ms near the road heading.
     // (At 60, D0007: a pull of at most 0x3c a tick that closes the gap when it can: at most 0x14 a sub-step, so three
     // compose to the tick's.)
     const int most = rate::thirds() ? 0x14 : 0x3c;

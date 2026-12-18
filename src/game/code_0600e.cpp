@@ -13,10 +13,6 @@ namespace spe::game {
 // the player's height +0x14 lifted by the jack (0x06033020) before the others (0x0600e0c0, a tail call).
 void pit_stop_step();
 void f_0600e060() {
-    // At 60 (D0007 step 11) every sub-step, as the race's: the car by thirds, the camera script's moves by thirds and
-    // its counts once a tick, the crew's scripts and frames once a tick with their poses between, the jack's easing
-    // by its cube root, the other cars as 0x0600e0c0's. (Step 3 to 10 stepped it in whole ticks, drawn by thirds.)
-    if (rate::thirds()) follow_none();
     pit_stop_step();
 }
 
@@ -41,74 +37,18 @@ void pit_stop_step() {
 // else 0x0600e71a and, for an object whose byte +1 has bit 0x80, 0x060061c8, 0x06027ca4 for the four tables at
 // 0x06063eb0, 0x06063e9c, 0x06063ed8, 0x06063ec4 (indices 0..3) and 0x0603053c(1).
 namespace {
-
-// The pose words finish_thirds completes: positions, the body's height and the angles (kept within 16 bits, as the
-// game keeps them).
-struct PoseWord {
-    std::uint32_t offset;
-    bool angle;
-};
-constexpr PoseWord kPose[8] = {{0x10, false}, {0x14, false}, {0x18, false}, {0x1b4, false},
-                               {0x1c, true},  {0x20, true},  {0x24, true},  {0x30, true}};
-
-std::int32_t pose_add(std::int32_t v, std::int32_t d, bool angle) {
-    const std::int32_t s = std::int32_t(std::uint32_t(v) + std::uint32_t(d));
-    return angle ? std::int32_t(std::int16_t(s)) : s;
-}
-
-}  // namespace
-
-// (Steps 3 to 10 stepped objects in whole ticks on sub-step 0 and moved their pose a third of the way each sub-step,
-// keeping the tick's change in Machine::Rate::follow; since step 11 nothing does, every object steps every field.
-// follow_none and finish_thirds keep the array cleared.)
-void follow_none() {
-    for (auto& f : rate::state().follow) f.fill(0);
-}
-
-// A scene change after sub-step 0 or 1 (the pause's Start, the goal, the pit lane): the followed poses and the
-// effect sprites take the thirds still to come, so they end where the whole tick put the objects' state (the scene
-// that comes next starts at sub-step 0). The rate's own sub, not rate::sub(): the scene word is the new scene's.
-// Then the changes are cleared, so a scene that follows nothing (the pause) has none to finish.
-void finish_thirds() {
-    sat::Machine::Rate& r = rate::state();
-    const std::uint32_t count = std::min<std::uint32_t>(G<uint>(0x0607ea98).get(), std::uint32_t(r.follow.size()));
-    for (int sub = r.sub == 0 ? 3 : r.sub; sub <= 2; ++sub) {
-        for (std::uint32_t i = 0; i < count; ++i) {
-            const std::uint32_t obj = 0x06078900 + i * 0x268;
-            for (int w = 0; w < 8; ++w)
-                G<int>(obj + kPose[w].offset) =
-                    pose_add(G<int>(obj + kPose[w].offset), rate::third_of(r.follow[i][w], sub), kPose[w].angle);
-        }
-        for (std::uint32_t k = 0; k < std::uint32_t(r.sprite_follow.size()); ++k)
-            for (std::uint32_t w = 0; w < 8; ++w) {
-                const std::uint32_t a = 0x06085490 + k * 0x18 + 8 + w * 2;
-                G<ushort>(a) = ushort(G<ushort>(a).get() + rate::third_of(r.sprite_follow[k][w], sub));
-            }
-    }
-    for (auto& f : r.follow) f.fill(0);
-    for (auto& f : r.sprite_follow) f.fill(0);
-}
-
-namespace {
-void other_cars_whole();
+void step_other_cars();
 }  // namespace
 
 uint f_0600e0c0() {
     if (G<uint>(0x0607eae0).get() != 0) return 0;
-    // At 60 (D0007 step 9) the other cars take a real step every sub-step, as Stratos's: their motion (speed, lane,
-    // heading, the move) by thirds, their 20 Hz bookkeeping (the counters, the scripts, the lane choices, the kick)
-    // on sub-step 0, their contacts every step with the tick's losses paid once. The replay state (bit 0x8000 of
-    // 0x0607ebc4: the course-line cars of 0x0600e906 in the attract and the intro) too (step 10: 0x0600c74e by
-    // thirds), and the pit stop's (step 11).
-    if (rate::thirds())
-        for (std::uint32_t i = 1; i < std::uint32_t(rate::state().follow.size()); ++i) rate::state().follow[i].fill(0);
-    other_cars_whole();
+    step_other_cars();
     return 0;
 }
 
 namespace {
 
-void other_cars_whole() {
+void step_other_cars() {
     for (std::uint32_t i = 1; i < G<uint>(0x0607ea98).get(); ++i) {
         G<uint>(0x0607e940) = 0x06078900 + i * 0x268;
         f_06030a06();
@@ -207,6 +147,29 @@ void f_0600e410() {
     G<int>(obj + 0xe0) = v;
 }
 
+// 0x0600e47c: after the goal on pit road or facing backwards, keep testing the
+// road and walls at the player's actual position (unlike the course-line car).
+void f_0600e47c() {
+    const std::uint32_t obj = G<uint>(0x0607e944);
+    G<uint>(0x0607e940) = obj;
+    f_0600a8bc();
+    f_060081f4();
+    f_060085b8();
+    f_06030a06();
+    f_06030ee0();
+    f_0600e7c8();
+    G<uint>(0x060786b8) = uint(f_06006838(G<int>(obj + 0x10), G<int>(obj + 0x18)));
+    f_06005ecc();
+    f_06027ca4(Ptr<uint>(0x06063eb0), 0);
+    f_06027ca4(Ptr<uint>(0x06063e9c), 1);
+    f_06027ca4(Ptr<uint>(0x06063ed8), 2);
+    f_06027ca4(Ptr<uint>(0x06063ec4), 3);
+    f_0600da7c();
+    f_0600ce66();
+    f_0603053c(0);
+    f_0600d780(0);
+}
+
 // 0x0600e4f2: the player's race step (0x0607e944, made current; 0x0607e948 = the ghost 0x06078b68; 0x06063f44 = the
 // pad word 0x06063d9e): 0x060081f4, 0x060085b8, 0x06030a06, 0x06030ee0; during a scripted glide (0x060786bc counting
 // down, no ghost) the position and yaw move by 0x060786c0 / 0x060786c4 / the halfword 0x060786c8 (the yaw also to
@@ -226,12 +189,11 @@ void f_0600e4f2() {
     f_06030a06();
     f_06030ee0();
     if (G<int>(0x060786bc).get() > 0 && G<byte>(0x06078635).get() == 0) {
-        // At 60 (D0007) the glide back onto the course moves by thirds; its count drops on the tick's last step, so
-        // every tick of it takes its three.
-        if (!rate::thirds() || rate::sub() == 2) G<int>(0x060786bc) = G<int>(0x060786bc).get() - 1;
-        G<int>(obj + 0x10) = G<int>(obj + 0x10).get() + rate::third(G<int>(0x060786c0).get());
-        G<int>(obj + 0x18) = G<int>(obj + 0x18).get() + rate::third(G<int>(0x060786c4).get());
-        const int yaw = G<int>(obj + 0x20).get() + rate::third(G<short>(0x060786c8).get());
+        const int left = G<int>(0x060786bc);
+        if (rate::elapsed(0x060786bc, left)) G<int>(0x060786bc) = left - 1;
+        G<int>(obj + 0x10) = G<int>(obj + 0x10).get() + rate::integrate(obj, &rate::Car::x, G<int>(0x060786c0).get());
+        G<int>(obj + 0x18) = G<int>(obj + 0x18).get() + rate::integrate(obj, &rate::Car::z, G<int>(0x060786c4).get());
+        const int yaw = G<int>(obj + 0x20).get() + rate::integrate(obj, &rate::Car::yaw, G<short>(0x060786c8).get());
         G<int>(obj + 0x20) = yaw;
         G<int>(obj + 0x30) = yaw;
         G<int>(obj + 0x28) = yaw;
@@ -251,9 +213,7 @@ void f_0600e4f2() {
     if (other == 0) f_0600db64();
     f_0600da7c();
     f_0600ce66();
-    // At 60 (D0007 step 9) the wall contact runs every sub-step: found at the field the car reaches the wall, pushed
-    // clear and turned along it there (geometric, whole); its speed loss and hit cue are the tick's, paid once a tick
-    // (rate::pay_once), as a contact held over the tick pays once at 20 Hz.
+    // Contact response starts when the car reaches the wall.
     f_0603053c(0);
     f_0600d780(other);
     G<int>(obj + 0x1f4) = G<int>(obj + 0x228).get() * G<int>(0x0607ea9c).get() + G<int>(obj + 0x1ec).get();
@@ -273,8 +233,7 @@ void f_0600e71a() {
     f_0600d266();
     f_0600c4f8();
     f_0600c5d6();
-    // (At 60 the countdown on the tick's last sub-step, so all three read the tick's value, as the 20 Hz step does.)
-    if (rate::last() && G<int>(obj + 0x208).get() > 0) {
+    if (G<int>(obj + 0x208).get() > 0 && rate::elapsed(obj + 0x208, G<int>(obj + 0x208))) {
         const int left = G<int>(obj + 0x208).get() - 1;
         G<int>(obj + 0x208) = left;
         if (left == 0) {
@@ -284,6 +243,44 @@ void f_0600e71a() {
     }
     f_0600ceba();
     G<int>(obj + 0x1f4) = G<int>(obj + 0x228).get() * G<int>(0x0607ea9c).get() + G<int>(obj + 0x1ec).get();
+}
+
+// 0x0600e7c8: move along the old heading, then turn towards the road
+// (a quarter of the signed angle per tick) or its reverse (half).
+void f_0600e7c8() {
+    const std::uint32_t obj = G<uint>(0x0607e940);
+    f_06008318();
+    f_06008640();
+    f_0600d266();
+    f_0600c4f8();
+    f_0602d88e();
+    const auto steering = [obj] {
+        return G<short>(G<uint>(obj + 0x1e0).get() + G<uint>(obj + 0x1e4).get() * 0x18 + 0x14).get();
+    };
+    const int mode = G<byte>(0x06083261);
+    if (mode == 1 || mode == 2) {
+        const uint yaw = G<uint>(obj + 0x28);
+        const int delta = short(G<uint>(obj + 0x25c).get() - yaw + (mode == 2 ? 0x8000u : 0u));
+        const int next = short(yaw + rate::ease(mode == 2 ? 0x8000 : 0x4000, delta));
+        G<int>(obj + 0x30) = next;
+        G<int>(obj + 0x28) = next;
+    }
+    if (mode == 2 && G<uint>(obj + 0x208).get() != 0 && rate::elapsed(obj + 0x208, G<int>(obj + 0x208))) {
+        const uint left = G<uint>(obj + 0x208).get() - 1;
+        G<uint>(obj + 0x208) = left;
+        if (left == 0) {
+            G<int>(obj + 0x1f8) = steering();
+            G<uint>(obj + 0x204) = 0x400;
+        }
+    }
+    f_0600ceba();
+    G<int>(obj + 0x1f4) = G<int>(obj + 0x228).get() * G<int>(0x0607ea9c).get() + G<int>(obj + 0x1ec).get();
+    G<int>(obj + 0x1f8) = steering();
+    if ((G<uint>(0x0607ebc4).get() & 0x200000) != 0) {
+        const int pitch = short(f_06027552(G<int>(obj + 0xc).get(), 0x066505b3) >> 16);
+        G<int>(obj + 0xe4) = pitch;
+        G<int>(obj + 0xe0) = pitch;
+    }
 }
 
 // 0x0600e906: a non-player car in the replay/attract state (bit 0x8000 of 0x0607ebc4): on course 0 (0x0607ead8) the
@@ -340,10 +337,9 @@ void f_0600ea18(int obj_) {
             G<uint>(0x0605a228) = 0;
             return;
         }
-        if (!rate::full()) return;  // (a count of ticks: sub-step 0 at 60, D0007)
         const int n = G<int>(0x0605a228).get() + 1;
         G<int>(0x0605a228) = n;
-        if (n < 0xa0) return;
+        if (n < (rate::thirds() ? 480 : 160)) return;
     }
     G<uint>(0x0605a228) = 0;
     const std::uint32_t p = (G<uint>(obj + 0x1ec).get() * 8 + 3) * 16 + G<uint>(0x0607eb88).get();

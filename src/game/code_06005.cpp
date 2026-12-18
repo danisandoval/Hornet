@@ -149,6 +149,7 @@ void f_060053ac(Ptr<int> pos, Ptr<int> angles, uint distance) {
 void f_060054ea(uint value) {
     G<uint>(0x06063e04) = value;
     G<ushort>(0x06063e08) = 0;
+    rate::state().motion.camera_fraction = 0;
     G<uint>(0x06063f08) = 0;
     G<uint>(0x06063f04) = 0;
 }
@@ -164,7 +165,7 @@ void f_0600553c(Ptr<char> cur, Ptr<char> prev) {
     const std::uint32_t o = 0x06078900 + std::uint32_t(obj) * 0x268;
     // (+0x14; at 60 a course-following car's frame stands on the drawn road, as the car is drawn: D0007 step 14)
     f_06026e2e(G<uint>(o + 0x10).get(), uint(rate::drawn_height(o)), G<uint>(o + 0x18).get());
-    f_06026ede(rate::drawn_yaw(o));  // (+0x20; at 60 smooth through corners, D0007 step 12)
+    f_06026ede(G<int>(o + 0x20).get());
     f_06026e94(G<int>(o + 0x1c).get());
     f_06026f2a(G<int>(o + 0x24).get());
 }
@@ -206,25 +207,22 @@ Ptr<undefined1> f_06005dd4(undefined4 param_1) {
 void f_060055bc() {
     std::uint32_t cur = G<uint>(0x06063e04);
     std::uint32_t next = cur + 32;
-    // At 60 (D0007) the time reaching the next key's start moves to it on sub-step 2 (the tick's time itself, as the
-    // original's); sub-steps 0 and 1 are still two and one thirds before it, in the key that ends there (else each key
-    // change would take a whole tick in one field and hold the next two).
-    const bool hold = rate::thirds() && rate::sub() != 2 && int(G<ushort>(0x06063e08).get()) == int(G<short>(next).get());
-    if (!hold && int(G<ushort>(0x06063e08).get()) >= int(G<short>(next).get())) {
+    auto& fraction = rate::state().motion.camera_fraction;
+    if (int(G<ushort>(0x06063e08).get()) >= int(G<short>(next).get())) {
         if (G<short>(next).get() == -1) next = G<uint>(next + 4);
         cur = next;
         G<uint>(0x06063e04) = cur;
         next = cur + 32;
-        if (G<short>(cur).get() == 0) G<ushort>(0x06063e08) = 0;
+        if (G<short>(cur).get() == 0) {
+            G<ushort>(0x06063e08) = 0;
+            fraction = 0;
+        }
     }
     const int start = G<short>(cur).get();
     const int span = (int(G<short>(next).get()) - start) * 0x10000;
-    // At 60 (D0007) the time counts ticks (it steps on the tick's last sub-step) and the keys blend a third of a
-    // tick apart, sub-step 2 at the time itself (the original's tick: the objects' thirds end there too), 0 and 1
-    // two and one thirds before it (in the key before, above; held at the start only after a reset or a loop), so
-    // the camera moves every field.
-    int part = (int(G<ushort>(0x06063e08).get()) - start) * 0x10000;
-    if (rate::thirds()) part = std::max(part - (2 - rate::sub()) * 0x5555, 0);
+    // Evaluate the game's camera path at the current simulation time.
+    const int part = (int(G<ushort>(0x06063e08).get()) - start) * 0x10000 +
+                     (rate::thirds() ? fraction * 0x10000 / 3 : 0);
     const int frac = f_0602755c(part, span);
     SatStack frame;
     const auto stack = frame.alloc<uint>(13);
@@ -245,7 +243,10 @@ void f_060055bc() {
     f_0600553c(Ptr<char>(next + 3), Ptr<char>(cur + 3));
     f_06026ffc(Ptr<uint>(next + 20), Ptr<int>(s + 28));
     blend(s + 4);
-    if (!rate::thirds() || rate::sub() == 2) G<ushort>(0x06063e08) = ushort(G<ushort>(0x06063e08).get() + 1);
+    if (!rate::thirds() || ++fraction == 3) {
+        fraction = 0;
+        G<ushort>(0x06063e08) = ushort(G<ushort>(0x06063e08).get() + 1);
+    }
     // (The view and its sky by exact angles in the enhanced picture; the key points above by the game's: game/fine.h.)
     fine::DrawScope draw;
     // At 60 (D0007 step 14) the view's own eye and target are the key points again by exact turns: the points above

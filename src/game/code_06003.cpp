@@ -34,7 +34,6 @@ void main_loop() {
         f_0600a392();
         const int scene = G<int>(0x0605ad10);
         if (G<int>(0x0607ebc0).get() != scene) {  // (the host's rate, game/rate.h)
-            finish_thirds();
             rate::enter_scene(scene);
         }
         G<int>(0x0607ebc0) = scene;

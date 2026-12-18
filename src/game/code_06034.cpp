@@ -38,10 +38,10 @@ void course_object_place(int x, int y, int z, int heading) {
 void f_06034000(uint rec) {
     // (At 60 a third of the tick's step each sub-step, D0007 step 10.)
     if (G<char>(rec + 1).get() == 3) {
-        G<int>(rec + 0x1c) = G<int>(rec + 0x1c).get() + rate::third(G<short>(rec + 0x12).get());
+        G<int>(rec + 0x1c) = G<int>(rec + 0x1c).get() + rate::advance(rec + 0x1c, G<short>(rec + 0x12).get());
         return;
     }
-    const int angle = int(G<short>(rec + 2).get()) + rate::third(G<short>(rec + 0x12).get());
+    const int angle = int(G<short>(rec + 2).get()) + rate::advance(rec + 2, G<short>(rec + 0x12).get());
     G<short>(rec + 2) = short(angle);
     const int s = f_06027344(angle);
     const int radius = G<int>(rec + 0x20).get();
@@ -129,8 +129,8 @@ void f_06034560(uint rec, uint player) {
 void f_0603458c(uint rec) {
     const int angle = int(G<short>(rec + 2).get()) + 0x4000;
     const int speed = G<int>(rec + 0x28).get();
-    G<int>(rec + 4) = G<int>(rec + 4).get() + rate::third(sh2::fixmul(f_06027344(angle), speed));  // (thirds at 60)
-    G<int>(rec + 0xc) = G<int>(rec + 0xc).get() + rate::third(sh2::fixmul(f_06027348(angle), speed));
+    G<int>(rec + 4) = G<int>(rec + 4).get() + rate::advance(rec + 4, sh2::fixmul(f_06027344(angle), speed));  // (thirds at 60)
+    G<int>(rec + 0xc) = G<int>(rec + 0xc).get() + rate::advance(rec + 0xc, sh2::fixmul(f_06027348(angle), speed));
     G<int>(rec + 8) = course_object_ground(rec);
 }
 
@@ -167,7 +167,7 @@ void f_06034708(int rec) {
     // 6.0; the step +0xc is its whole part & 7.
     const int step = f_0602755c(G<int>(G<uint>(0x0607e944).get() + 8).get() << 16, 0x012c0000);
     // (At 60 the phase grows by thirds and the legs' counters count ticks, sub-step 0; D0007 step 10.)
-    int phase = G<int>(r + 8).get() + rate::third(step);
+    int phase = G<int>(r + 8).get() + rate::advance(r + 8, step);
     if (phase >= 0x00060000) phase = 0;
     G<int>(r + 8) = phase;
     G<uint>(r + 0xc) = (std::uint32_t(phase) >> 16) & 7;

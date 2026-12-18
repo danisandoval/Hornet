@@ -166,11 +166,14 @@ int usage() {
                "                  [--tick original | 60 | full-step] [--dump-at-pass N,...]\n"
                "                  [--tripletest F [--tripletest-every K] [--tripletest-scene S]\n"
                "                   [--tripletest-mode thirds | zero | original]] [--trap-write LO[-HI][@FIELD]]\n"
-               "                  [--autodrive 1 | key=value,...] [--laps 1] [--pacetest F [--pacetest-ticks K]]\n"
-               "                  [--hold ADDR=VALUE,...] [--press F[-G]=HEX,...] [--tick-from F]\n"
+               "                  [--autodrive 1 | key=value,...] [--laps 1] [--pacetest F [--pacetest-ticks K]\n"
+               "                   [--pacetest-pad HEX[@N]] [--pacetest-resume start]]\n"
+               "                  [--hold ADDR=VALUE,...] [--press F[-G]=HEX,...] [--tick-from F] [--tick-now F]\n"
                "       hornet play [--settings FILE] [--scale N | --window WxH] [--fullscreen | --windowed] [--pixel-exact]\n"
                "                   [--save FILE] [--saveram SEED] [--fields N] [--frame-log FILE]\n"
-               "                   [--input FILE.inp [--input-offset K]] [--out DIR --shot-at F,... | --shot-every K]\n"
+               "                   [--input FILE.inp [--input-offset K | --input-align ORACLE/scenes.tsv]]\n"
+               "                   [--hold ADDR=VALUE,...] [--tick-from F] [--tick-now F]\n"
+               "                   [--out DIR --shot-at F,... | --shot-every K]\n"
                "                   [--warp] [--unpaced] [--hidden] [--mute]\n"
                "                   [--aspect W:H|fill] [--hud race|fixed|stretch] [--renderer modern|saturn]\n"
                "                   [--texture-filter nearest|bilinear|anisotropic] [--draw-distance full|game]\n"
@@ -231,6 +234,20 @@ constexpr std::uint32_t kSceneWord = 0x0605ad10;
 // converted yet (a counter, a clock). --tripletest-mode zero runs the full step in both (the tool's own zero test:
 // every word equal); original runs one original tick (three fields) against the full step (D0007 check 2: work RAM
 // equal but for the frame wait's own words).
+// --tick-now F (a measuring aid, `run` and `play`): at the first frame point of the race (scene 0x11) at or after field
+// F the rate becomes 60 at once, mid-race, as the triple and pace tests switch it (the point's frame end makes the next
+// step sub-step 0), so a recording driven at the original rate hands over the race itself (the pit road, the goal) to
+// the one-field loop. `from` is cleared once taken.
+void tick_now(spe::sat::Machine& m, std::uint64_t& from) {
+    if (from == 0 || m.field < from || !spe::game::at_frame_point(m) || m.mem.r32(0x0607ebc0) != 0x11) return;
+    m.rate.tick = 60;
+    m.rate.full_step = false;
+    m.rate.one_field = true;
+    m.rate.sub = 2;
+    from = 0;
+    std::printf("tick-now: 60 from field %llu\n", (unsigned long long)m.field);
+}
+
 struct TripleTest {
     static constexpr std::uint32_t kObjects = 0x06078900, kObjectSize = 0x268, kWords = kObjectSize / 4;
     static constexpr std::int64_t kMinChange = 64;
@@ -392,6 +409,10 @@ struct PaceTest {
     std::vector<std::uint32_t> trace_words{0x0c, 0xfc, 0x10, 0x18, 0x28};
     FILE* trace_file = nullptr;
     bool zero = false;  // --pacetest-zero 1: the second window at the original rate too (the control: pace 1 exactly)
+    // --pacetest-resume start: after a window the run goes on from its start (the driver's own pads for `ticks` ticks,
+    // then the next window), not from the original's end: a held pad's slide or wall does not carry into the next
+    // window's start.
+    bool resume_start = false;
     std::uint32_t end_pass() const { return start_pass + (phase == 2 && !zero ? 3 * ticks : ticks); }
     void row() {
         const double ax = a.x - start.x, az = a.z - start.z, bx = b.x - start.x, bz = b.z - start.z;
@@ -430,6 +451,7 @@ int run(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args)
     // --tick-from F (a measuring aid, D0007 step 11): the rate becomes 60 at field F, taken by the next scene that
     // starts (so a recording driven at the original rate reaches a scene, the pit stop, that then runs at 60).
     std::uint64_t tick_from = 0;
+    std::uint64_t tick_now_from = 0;  // --tick-now F (tick_now)
     // --press F[-G]=HEX,... (a measuring aid): pad 0 is HEX on fields F to G, over the script and the driver.
     struct Press {
         std::uint64_t from, to;
@@ -477,6 +499,7 @@ int run(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args)
         else if (k == "--pacetest") pace.on = true, pace.from = std::strtoull(v.c_str(), nullptr, 10);
         else if (k == "--pacetest-ticks") pace.ticks = std::uint32_t(std::max(1, std::atoi(v.c_str())));
         else if (k == "--pacetest-zero") pace.zero = v == "1";
+        else if (k == "--pacetest-resume") pace.resume_start = v == "start";
         else if (k == "--pacetest-pad") {
             pace.fixed = true, pace.fixed_pad = std::uint16_t(std::strtoul(v.c_str(), nullptr, 16));
             const std::size_t at = v.find('@');
@@ -512,6 +535,8 @@ int run(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args)
             }
         else if (k == "--tick-from")
             tick_from = std::strtoull(v.c_str(), nullptr, 10);
+        else if (k == "--tick-now")
+            tick_now_from = std::strtoull(v.c_str(), nullptr, 10);
         else if (k == "--hold")
             for (const std::string& a : split(v, ',')) {
                 const std::size_t eq = a.find('=');
@@ -669,6 +694,10 @@ int run(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args)
                 pace.b.walls = pace.walls;
                 if (in_race) pace.row();
                 pace.phase = 0;
+                if (pace.resume_start) {
+                    pace.last_pass = pace.start_pass;
+                    throw spe::sat::RestoreRun{pace.s0};
+                }
                 throw spe::sat::RestoreRun{pace.s1};
             }
             if (PaceTest::wall(mm)) ++pace.walls;
@@ -745,6 +774,7 @@ int run(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args)
         if (!hold.empty() && mm.mem.r32(kSceneWord) == 0x11)
             for (const auto& [a, value] : hold) mm.mem.w32(a, value);
         if (tick_from != 0 && mm.field == tick_from) mm.rate.tick = 60;
+        tick_now(mm, tick_now_from);
         // --autodrive: the race's pads from the driver (app/autodrive.h); the script's elsewhere.
         auto pressed = [&] {
             for (const Press& p : press)
@@ -861,6 +891,10 @@ int play(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args
     std::string seed;
     spe::app::InputScript input;  // --input: the pads by field, as `run` plays them (scripted checks)
     std::int64_t input_offset = 0;
+    spe::app::EventClock align;  // --input-align ORACLE/scenes.tsv (as `run`'s: a recording's scenes on the port's)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> hold;  // --hold ADDR=VALUE,... (as `run`'s: race fields)
+    std::uint64_t tick_from = 0;                                // --tick-from F (as `run`'s: 60 from field F)
+    std::uint64_t tick_now_from = 0;                            // --tick-now F (as `run`'s: 60 mid-race)
     bool scripted = false, warp = false, hidden = false, mute = false;
     spe::app::Presenter::Options options;
     int window_w = 0, window_h = 0;  // --window WxH (else scale x 320 x 240)
@@ -914,6 +948,17 @@ int play(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args
             if (std::string error; !spe::app::load_input_script(args[++i], input, error)) return fail(error);
             scripted = true;
         } else if (a == "--input-offset" && has_value) input_offset = std::strtoll(args[++i].c_str(), nullptr, 10);
+        else if (a == "--input-align" && has_value) {
+            if (std::string error; !align.load(args[++i], error)) return fail(error);
+        } else if (a == "--hold" && has_value) {
+            for (const std::string& h : split(args[++i], ',')) {
+                const std::size_t eq = h.find('=');
+                if (eq == std::string::npos) return fail("play: --hold takes ADDR=VALUE,...");
+                hold.push_back({std::uint32_t(std::strtoul(h.c_str(), nullptr, 16)),
+                                std::uint32_t(std::strtoul(h.c_str() + eq + 1, nullptr, 16))});
+            }
+        } else if (a == "--tick-from" && has_value) tick_from = std::strtoull(args[++i].c_str(), nullptr, 10);
+        else if (a == "--tick-now" && has_value) tick_now_from = std::strtoull(args[++i].c_str(), nullptr, 10);
         else if (a == "--out" && has_value) out = args[++i];
         else if (a == "--shot-at" && has_value) {
             for (const std::string& f : split(args[++i], ',')) shot_at.push_back(std::strtoull(f.c_str(), nullptr, 10));
@@ -998,18 +1043,32 @@ int play(ChdDisc& disc, const Iso9660& iso, const std::vector<std::string>& args
     // scripted, hidden, unpaced or measured run: those never open it by themselves and never write hornet.ini). The
     // rows of the PC features Hornet does not do yet are not shown (D0005's later steps).
     const bool by_hand = !scripted && !hidden && options.paced && out.empty() && m.stop_at_field == 0 &&
-                         settings_shot == 0;
+                         settings_shot == 0 && hold.empty() && tick_from == 0 && tick_now_from == 0;
     const std::vector<std::string> not_yet = {"geometry"};
     spe::app::SettingsMenu menu(ps.path, file_settings, settings, cli_keys, by_hand, not_yet);
     menu.load_font(iso);
     presenter.set_settings_menu(
         &menu, settings, [&start_again_args] { return spe::app::host_start_again(start_again_args); },
         settings_shot, settings_shot_out, settings_row);
+    std::uint32_t last_scene = ~0u;
     m.on_field = [&](spe::sat::Machine& mm) {
         presenter.field(mm);
-        // A script plays as `run --input` plays it: frame = field + --input-offset, the keyboard and pads unused.
+        // Test aids as `run`'s: the scenes for --input-align, --hold on race fields, --tick-from.
+        const std::uint32_t scene = mm.mem.r32(kSceneWord);
+        if (scene != last_scene && align.loaded()) {
+            char key[16];
+            std::snprintf(key, sizeof key, "%08x", scene);
+            align.port_state(key, mm.field);
+        }
+        last_scene = scene;
+        if (!hold.empty() && scene == 0x11)
+            for (const auto& [addr, value] : hold) mm.mem.w32(addr, value);
+        if (tick_from != 0 && mm.field == tick_from) mm.rate.tick = 60;
+        tick_now(mm, tick_now_from);
+        // A script plays as `run --input` plays it: frame = field + --input-offset (or the aligned oracle frame), the
+        // keyboard and pads unused.
         if (!scripted) return;
-        const std::int64_t frame = std::int64_t(mm.field) + input_offset;
+        const std::int64_t frame = align.loaded() ? align.oracle_frame(mm.field) : std::int64_t(mm.field) + input_offset;
         input.apply(frame, mm);
     };
     if (!spe::game::run_game(m, disc, iso, error)) return fail(error);

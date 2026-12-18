@@ -69,9 +69,9 @@ void f_0600c302() {
     const int pitch = G<int>(obj + 0x68).get() << 5;
     G<int>(obj + 0xe4) = pitch;
     G<int>(obj + 0xe0) = pitch;
-    if (rate::full()) {  // (counts of ticks: sub-step 0 at 60, D0007)
-        if (G<short>(obj + 0x172).get() > 0) G<short>(obj + 0x172) = short(G<short>(obj + 0x172).get() - 1);
-        if (G<short>(obj + 0x174).get() > 0) G<short>(obj + 0x174) = short(G<short>(obj + 0x174).get() - 1);
+    for (const auto offset : {0x172u, 0x174u}) {
+        const int timer = G<short>(obj + offset);
+        if (timer > 0 && rate::elapsed(obj + offset, timer)) G<short>(obj + offset) = short(timer - 1);
     }
     if (G<short>(obj + 0xdc).get() != 0) return;
     const int revs = G<int>(obj + 0x68);
@@ -120,15 +120,12 @@ void f_0600c3a8(ushort edge) {
 // positive or +0xb8 is set) or the smaller of the headroom to the limit +0x194 and half of the drag curve value
 // ((tables at 0x060477ec / 0x060454cc by +8) - 0x1400000, scaled by 1 and by +0x198), never below -0xfae; +0xc moves by
 // it (not below 0) and +8 = the signed high half of +0xc * 0x480000.
-// At 60 (D0007 step 9: the other cars step every sub-step) the count and the acceleration are the tick's, on sub-step 0
-// (from the state the tick starts with, as the 20 Hz step reads it); the speed takes a third of it each step.
 void f_0600c4f8() {
     const std::uint32_t obj = G<uint>(0x0607e940);
-    if (rate::full() && G<short>(obj + 0xd4).get() > 0) G<short>(obj + 0xd4) = short(G<short>(obj + 0xd4).get() - 1);
+    if (G<short>(obj + 0xd4).get() > 0 && rate::elapsed(obj + 0xd4, G<short>(obj + 0xd4))) G<short>(obj + 0xd4) = short(G<short>(obj + 0xd4).get() - 1);
     if ((G<uint>(0x0607ebc4).get() & 0x8000) != 0) return;
     constexpr int kBrake = -0xfae;
-    if (!rate::full()) {
-    } else if (G<int>(obj + 0xbc).get() > 0 || G<uint>(obj + 0xb8).get() != 0) {
+    if (G<int>(obj + 0xbc).get() > 0 || G<uint>(obj + 0xb8).get() != 0) {
         G<int>(obj + 0xfc) = kBrake;
     } else {
         const std::uint32_t speed = G<uint>(obj + 8);
@@ -140,43 +137,31 @@ void f_0600c4f8() {
         else if (half >= room) G<int>(obj + 0xfc) = room;
         else G<int>(obj + 0xfc) = half;
     }
-    const int speed = G<int>(obj + 0xc).get() + rate::third(G<int>(obj + 0xfc).get());
+    const int speed = G<int>(obj + 0xc).get() + rate::integrate(obj, &rate::Car::speed, G<int>(obj + 0xfc).get());
     G<int>(obj + 0xc) = speed > 0 ? speed : 0;
     G<int>(obj + 8) = int(short(f_06027552(G<int>(obj + 0xc).get(), 0x480000) >> 16));
 }
 
 namespace {
 
-// The speed the current tick ends with: +0xc plus the parts of the acceleration +0xfc still to come (at 60; +0xc
-// itself at the original rate). The 20 Hz step moves by the speed after the tick's change, so a move by thirds of this
-// adds up to the tick's (D0007's "the move adds up to v0 + a", for the other cars).
-int speed_end(std::uint32_t obj) {
-    const int v = G<int>(obj + 0xc).get();
-    if (!rate::thirds() || (G<uint>(0x0607ebc4).get() & 0x8000) != 0) return v;
-    int rest = 0;
-    for (int s = rate::sub() + 1; s <= 2; ++s) rest += rate::third_of(G<int>(obj + 0xfc).get(), s);
-    return std::max(0, v + rest);
-}
-
-// The object's move along the direction (+0x18c, +0x190) by the tick's end speed: a third of it a step at 60.
+// The object's move along the direction (+0x18c, +0x190) by the current speed: a third of it a step at 60.
 std::int32_t g_arc_gain = 0;  // the arc's extra way this step, 16.16 (arc_turn, set by 0x0600c8cc for its object)
 void move_by(std::uint32_t obj) {
-    int v = speed_end(obj);
+    int v = G<int>(obj + 0xc).get();
     if (rate::thirds() && g_arc_gain != 0) v += int(f_06027552(v, g_arc_gain));
-    G<int>(obj + 0x10) = G<int>(obj + 0x10).get() + rate::third(int(f_06027552(v, G<int>(obj + 0x18c).get())));
-    G<int>(obj + 0x18) = G<int>(obj + 0x18).get() + rate::third(int(f_06027552(v, G<int>(obj + 0x190).get())));
+    G<int>(obj + 0x10) = G<int>(obj + 0x10).get() + rate::integrate(obj, &rate::Car::x, int(f_06027552(v, G<int>(obj + 0x18c).get())));
+    G<int>(obj + 0x18) = G<int>(obj + 0x18).get() + rate::integrate(obj, &rate::Car::z, int(f_06027552(v, G<int>(obj + 0x190).get())));
 }
 
-// The lane +0x1fc's step towards its goal +0x1f8 by `step` a tick: it snaps to the goal within 8 (tested on sub-step 0,
-// from the tick's start, as the 20 Hz step tests it), else moves by the step; at 60 by thirds of it, never past the
-// goal.
+// The original snaps within 8. Native lane motion stops at the goal.
 void lane_step(std::uint32_t obj, int step) {
     const int diff = G<int>(obj + 0x1f8).get() - G<int>(obj + 0x1fc).get();
-    if (rate::full() && diff < 8 && diff > -8) {
+    if (!rate::thirds() && diff < 8 && diff > -8) {
         G<uint>(obj + 0x1fc) = G<uint>(obj + 0x1f8).get();
         return;
     }
-    int d = rate::third(diff > 0 ? step : -step);
+    if (diff == 0) return;
+    int d = rate::integrate(obj, &rate::Car::lane, diff > 0 ? step : -step);
     if (rate::thirds()) d = diff > 0 ? std::min(d, diff) : std::max(d, diff);
     G<int>(obj + 0x1fc) = G<int>(obj + 0x1fc).get() + d;
 }
@@ -232,7 +217,7 @@ bool course_tilt(std::uint32_t obj, int source, int& pitch, int& roll) {
     // the step after the one that finds the car past the line before, or the value of record at's section
     // (0x0600ca96: the next tick's 0x0600cd40 takes the record's cell to +0x184 and 0x0600ceba gives its section,
     // read a step later still: 4 fields after the line). The way gone is counted from there.
-    const double late = double(source == 2 ? 1 : 4) * double(speed_end(obj)) / 3.0;
+    const double late = double(source == 2 ? 1 : 4) * double(G<int>(obj + 0xc).get()) / 3.0;
     const double r = double(at) + (source == 2 ? 0.5 : -0.5) + (gone - late) / length;
     const std::int64_t i0 = std::int64_t(std::floor(r));
     const double t = r - double(i0);
@@ -257,116 +242,28 @@ bool course_tilt(std::uint32_t obj, int source, int& pitch, int& roll) {
     return true;
 }
 
-// The course-line cars' drawn yaw at 60 (D0007 step 12). Their heading +0x28 points at the aim point of their course
-// section (0x0600ca96, in the car's lane), so it turns by the corner's whole angle (512 to 2300) when the section moves
-// on (+0x1ec, when the car is 60-90% of the way there), turning at most 0x200 a field (0x0600c8cc), and stays still
-// between: at 60 a bend's corners came as 4 or 5 fields of fast turn, then 7 or 8 of none, and the race intro's key
-// camera, fixed to the car (0x0600553c), turned the view in those bursts. The drawn yaw goes through each corner over
-// the time the car spends in a section instead: when the section moves on, it blends from the yaw it was drawn at
-// to the game's live yaw over as many fields as the last section took (3 to 30), so a bend of even corners turns at
-// a steady rate, and after it the drawn yaw is the game's. The game's +0x20 stays the original's (the hand-over to
-// the driving physics, +0x30, the logic). Host side, drawing only: a rewind (the triple test) starts it afresh.
-struct DrawnYaw {
-    std::uint64_t field = ~std::uint64_t(0);  // the field it was set in
-    int yaw = 0;                              // the yaw drawn
-    int section = -1;                         // the section at the last change
-    std::uint64_t change = 0;                 // the field the section last moved on
-    int span = 0;                             // the blend's fields (0: none yet)
-    int from = 0;                             // the drawn yaw at the change
-};
-DrawnYaw g_drawn_yaw[40];
-
-int course_drawn_yaw(DrawnYaw& d, std::uint32_t obj) {
-    const std::uint64_t field = sat::machine().field;
-    const int yaw = G<int>(obj + 0x20);
-    const int section = G<int>(obj + 0x1ec);
-    const bool fresh = d.field == ~std::uint64_t(0) || field < d.field || field > d.field + 3;
-    if (fresh) {
-        d = DrawnYaw{};
-        d.section = section;
-        d.change = field;
-        return yaw;
-    }
-    if (section != d.section) {
-        const std::uint64_t took = field - d.change;
-        d.span = took >= 3 && took <= 30 ? int(took) : 0;
-        d.from = d.yaw;
-        d.section = section;
-        d.change = field;
-    }
-    if (d.span == 0) return yaw;
-    const std::uint64_t in = field - d.change + 1;  // (the change's own field turns too, a first step)
-    if (in >= std::uint64_t(d.span)) return yaw;
-    // Towards where the game's turn goes: the direction to the aim point 0x06078680 (0x0600c8cc's angle, which +0x28
-    // reaches within 0x200 a field), with the record's turn +0x20 - +0x28 (0x0600c7d4) on it.
-    const int aim = int(std::int16_t(-f_0602744c(G<int>(0x06078680).get() - G<int>(obj + 0x10).get(),
-                                                 G<int>(0x06078688).get() - G<int>(obj + 0x18).get())));
-    const int section_forced = section > 45 && section < 60 ? 0x4000 : aim;  // (as 0x0600c74e)
-    const int goal = int(std::int16_t(section_forced + int(std::int16_t(yaw - G<int>(obj + 0x28).get()))));
-    const int left = int(std::int16_t(goal - d.from));
-    return int(std::int16_t(d.from + int(std::int64_t(left) * std::int64_t(in) / d.span)));
-}
-
-// The computer cars' drawn yaw at 60 (the owner, 2026-12-13: "cars don't follow a line and jump position slightly
-// from frame to frame ... it happens with all the cars in every scene"). Past their gate (the flags 0x00e00000 of the
-// object's word clear) 0x0600c5d6 sets the heading +0x20 to the course record's +0xe, the section's own direction:
-// it holds, then turns by the whole corner (1092 and more) when the record moves on, and by up to 6300 where the car
-// crosses the gate. The original draws none of those cars; at 60 with the full draw distance they are on screen and
-// their bodies snapped round every few fields while they moved on a smooth line. The drawn yaw there eases towards
-// the car's travel (+0x28) by the gated heading's own law (0x0600c7d4, on the position record 0x06078680); once the
-// car is gated again the game's heading, started from the section's, eases by that same law towards the same point,
-// so the drawn one keeps to it until the game's meets it (within 16) and from then on is the game's. Host side,
-// drawing only.
-struct FarYaw {
-    std::uint64_t field = ~std::uint64_t(0);  // the field it was set in
-    int yaw = 0;                              // the yaw drawn
-    bool synced = false;                      // the drawn yaw is the game's
-};
-FarYaw g_far_yaw[40];
-
-void far_drawn_yaw(std::uint32_t obj) {
-    const std::uint32_t i = (obj - 0x06078900u) / 0x268u;
-    if (i >= 40) return;
-    FarYaw& f = g_far_yaw[i];
-    const std::uint64_t field = sat::machine().field;
-    const int game = int(std::int16_t(G<int>(obj + 0x20).get()));
-    const bool gated = (G<uint>(obj).get() & 0x00e00000) != 0;
-    const bool fresh = f.field == ~std::uint64_t(0) || field < f.field || field > f.field + 3;
-    f.field = field;
-    if (fresh || (gated && f.synced)) {
-        f.yaw = game;
-        f.synced = gated;
-        return;
-    }
-    f.synced = false;
-    // (0x0600c7d4's step at 60: the easing share by the speed, towards +0x28 and the record's turn.)
-    const std::uint32_t rec = 0x06078680;
+// A single simulated heading drives both the model and camera, including
+// distant cars where the original only needed a section direction.
+int body_heading(std::uint32_t obj, std::uint32_t rec) {
     const int speed = G<int>(obj + 8).get();
     const int shift = speed > 0x118 ? 3 : speed > 0xfa ? 2 : speed > 0xdc ? 1 : 0;
     const int add = -int(G<short>(rec + 0x12).get()) >> 2;
-    const int target = int(std::int16_t(G<int>(obj + 0x28).get() + add * (1 << shift)));
-    f.yaw = int(std::int16_t(f.yaw + rate::ease(0x10000 >> shift, int(std::int16_t(target - f.yaw)))));
-    const int d = int(std::int16_t(game - f.yaw));
-    if (gated && d <= 16 && d >= -16) {
-        f.yaw = game;
-        f.synced = true;
-    }
+    const int target = G<int>(obj + 0x28).get() + add * (1 << shift);
+    const int yaw = G<int>(obj + 0x20);
+    return std::int16_t(yaw + rate::ease(0x10000 >> shift, std::int16_t(target - yaw)));
+}
+
+void mark_road_car(std::uint32_t obj) {
+    if (rate::thirds() && rate::slot(obj) < 40)
+        rate::state().motion.cars[rate::slot(obj)].road_field = sat::machine().field;
 }
 
 }  // namespace
 
 int rate::drawn_height(std::uint32_t obj) {
-    const std::uint32_t i = (obj - 0x06078900u) / 0x268u;
-    const std::uint64_t field = sat::machine().field;
-    if (i < 40 && thirds() && (g_drawn_yaw[i].field == field || g_far_yaw[i].field == field)) return wide::car_height(obj);
+    if (thirds() && slot(obj) < 40 && state().motion.cars[slot(obj)].road_field == sat::machine().field)
+        return wide::car_height(obj);
     return G<int>(obj + 0x14);
-}
-
-int rate::drawn_yaw(std::uint32_t obj) {
-    const std::uint32_t i = (obj - 0x06078900u) / 0x268u;
-    if (i < 40 && g_drawn_yaw[i].field == sat::machine().field) return g_drawn_yaw[i].yaw;
-    if (i < 40 && g_far_yaw[i].field == sat::machine().field) return g_far_yaw[i].yaw;
-    return G<int>(obj + 0x20);
 }
 
 // 0x0600c5d6: places the current object (0x0607e940) on the course: `rec` = the record from 0x0600cd40 + 0x18. The
@@ -379,19 +276,14 @@ int rate::drawn_yaw(std::uint32_t obj) {
 // +0x14 = 0. With them: 0x0600c928, 0x0600c7d4, and the face under the object (0x06006838, 0x06027ede).
 void f_0600c5d6() {
     const std::uint32_t obj = G<uint>(0x0607e940);
-    // (At 60 the course record moves on once a tick, on sub-step 0, from the tick's first position, as the 20 Hz
-    // step's: the record gives the lane's goal and the speed limit; D0007 step 9.)
-    const std::uint32_t rec =
-        (rate::full() ? std::uint32_t(f_0600cd40().addr)
-                      : G<uint>(obj + 0x1e4).get() * 0x18 + G<uint>(obj + 0x1e0).get()) + 0x18;
+    const std::uint32_t rec = std::uint32_t(f_0600cd40().addr) + 0x18;
     if (G<ushort>(0x06087804).get() == 2 || G<int>(obj + 0x1bc).get() > 0 || G<int>(obj + 0xb8).get() > 0) {
         f_0600ca96(Ptr<int>(0x06078680));
     } else if ((G<byte>(G<uint>(0x0607e944) + 3).get() & 8) == 0 && G<int>(obj + 0x208).get() <= 0 &&
                (G<byte>(obj + 0x161).get() & 0x20) == 0) {
-        // (At 60 the lane choice and its timer once a tick, on sub-step 0: D0007 step 9.)
-        if (rate::full() && G<int>(0x0607ebdc).get() <= 10 && G<int>(obj + 0x204).get() < 0x66) f_0600cf58(int(rec));
+        if (G<int>(0x0607ebdc).get() <= 10 && G<int>(obj + 0x204).get() < 0x66) f_0600cf58(int(rec));
         if (G<int>(obj + 0x204).get() > 0) {
-            if (rate::full()) G<int>(obj + 0x204) = G<int>(obj + 0x204).get() - 2;
+            G<int>(obj + 0x204) = G<int>(obj + 0x204).get() - rate::advance(obj + 0x204, 2);
             f_0600ca96(Ptr<int>(0x06078680));
             G<int>(0x0607ebdc) = G<int>(0x0607ebdc).get() + 1;
         } else {
@@ -400,12 +292,11 @@ void f_0600c5d6() {
     } else {
         f_0600cc38(int(rec), Ptr<int>(0x06078680));
     }
-    // (At 60 the speed limit from the tick's first record, on sub-step 0: the next tick's acceleration reads it.)
-    if (G<ushort>(0x06087804).get() == 3 && rate::full())
+    if (G<ushort>(0x06087804).get() == 3)
         G<uint>(obj + 0x194) = f_06027552(G<int>(rec + 8).get(), G<int>(obj + 0x198).get());
     f_0600c8cc(int(obj), Ptr<int>(0x06078680));
     if ((G<uint>(G<uint>(0x0607e940)).get() & 0x00e00000) == 0) {
-        G<int>(obj + 0x20) = G<short>(0x0607868e).get();
+        G<int>(obj + 0x20) = rate::thirds() ? body_heading(obj, 0x06078680) : G<short>(0x0607868e).get();
         f_06027358(-G<int>(obj + 0x28).get(), Ptr<undefined4>(obj + 0x18c), Ptr<undefined4>(obj + 0x190));
         move_by(obj);
         G<uint>(obj + 0x14) = 0;
@@ -416,7 +307,7 @@ void f_0600c5d6() {
         const auto face = frame.alloc<undefined2>(4);
         f_06027ede(f_06006838(G<int>(obj + 0x10).get(), G<int>(obj + 0x18).get()), Ptr<int>(obj + 0x10), face);
     }
-    if (rate::thirds()) far_drawn_yaw(obj);  // (the yaw it is drawn by at 60, above)
+    mark_road_car(obj);
 }
 
 // 0x0600c74e: a non-racing object's (0x0607e940) step along the course line: 0x0600cd40, 0x0600ca96 for the position,
@@ -424,28 +315,16 @@ void f_0600c5d6() {
 // slot 0 the speed bonus 0x0600c970; then 0x0600c928, 0x0600c7d4 and the face under it (0x06006838, 0x06027ede).
 void f_0600c74e() {
     const std::uint32_t obj = G<uint>(0x0607e940);
-    // At 60 (D0007 step 10) a third of the tick each step (0x0600ca96, 0x0600c8cc, 0x0600c928, 0x0600c7d4 by thirds);
-    // the course record moves on and the speed bonus is added once a tick, on sub-step 0, as the computer cars'
-    // record (0x0600c5d6): a record passed a third early cuts the bends.
-    if (rate::full()) f_0600cd40();
+    f_0600cd40();
     f_0600ca96(Ptr<int>(0x06078680));
     const int section = G<int>(obj + 0x1ec).get();
     if (section > 45 && section < 60) G<int>(obj + 0x28) = 0x4000;
     else f_0600c8cc(int(obj), Ptr<int>(0x06078680));
     G<uint>(obj + 0x20) = G<uint>(obj + 0x28).get();
-    if (G<uint>(obj + 4).get() == 0 && rate::full()) f_0600c970(int(obj));
+    if (G<uint>(obj + 4).get() == 0) f_0600c970(int(obj));
     f_0600c928(int(obj));
     f_0600c7d4(int(obj), 0x06078680);
-    if (rate::thirds()) {
-        // At 60 the yaw it is drawn and viewed by turns through the course's corners (course_drawn_yaw above).
-        const std::uint32_t i = (obj - 0x06078900u) / 0x268u;
-        if (i < 40) {
-            DrawnYaw& d = g_drawn_yaw[i];
-            const int yaw = course_drawn_yaw(d, obj);
-            d.field = sat::machine().field;
-            d.yaw = yaw;
-        }
-    }
+    mark_road_car(obj);
     SatStack frame;
     const auto face = frame.alloc<undefined2>(4);
     f_06027ede(f_06006838(G<int>(obj + 0x10).get(), G<int>(obj + 0x18).get()), Ptr<int>(obj + 0x10), face);
@@ -464,13 +343,9 @@ void f_0600c7d4(int obj_, int rec_) {
         // At 60 (D0007 step 9), a third of the tick each step. The tick's heading step x' = x + k (t - x) + add (the
         // easing share k by the speed, then the record's turn add) is affine, so its cube root is an easing by
         // rate::ease towards the same fixed point t + add / k; +0x30 keeps its relation to the heading. The pitch and
-        // roll average with the record's: an easing share of 1/2. The move by thirds of the tick's end speed.
-        const int speed = G<int>(obj + 8).get();
-        const int shift = speed > 0x118 ? 3 : speed > 0xfa ? 2 : speed > 0xdc ? 1 : 0;
+        // roll average with the record's: an easing share of 1/2. The move by thirds of the current speed.
         const int add = -int(G<short>(rec + 0x12).get()) >> 2;
-        const int target = s16(G<int>(obj + 0x28).get() + add * (1 << shift));
-        const int heading =
-            s16(G<int>(obj + 0x20).get() + rate::ease(0x10000 >> shift, s16(target - G<int>(obj + 0x20).get())));
+        const int heading = body_heading(obj, rec);
         G<int>(obj + 0x20) = heading;
         G<int>(obj + 0x30) = s16(heading - add - G<int>(obj + 0x1d8).get() - G<short>(rec + 0x12).get());
         // (Towards the course's pitch and roll where the car is, not the section's held values: course_tilt above.)
@@ -519,7 +394,7 @@ int arc_turn(std::uint32_t obj, std::uint32_t aim, int d) {
     const std::int64_t x = std::int64_t(G<int>(aim).get()) - G<int>(obj + 0x10).get();
     const std::int64_t z = std::int64_t(G<int>(aim + 8).get()) - G<int>(obj + 0x18).get();
     const std::int64_t distance = std::llround(std::sqrt(double(x * x + z * z)));
-    const std::int64_t step = speed_end(obj) / 3;
+    const std::int64_t step = G<int>(obj + 0xc).get() / 3;
     if (step <= 0 || distance <= 2 * step) return 0;
     const std::int64_t turn = 2 * std::int64_t(d) * step / distance;
     if (turn == 0) return d > 0 ? 1 : d < 0 ? -1 : 0;  // (the last units: the bearing is reached, as the game's)
@@ -572,7 +447,7 @@ void f_0600c928(int obj_) {
     const std::uint32_t obj = std::uint32_t(obj_);
     const std::uint32_t s = (G<uint>(obj + 0xc).get() >> 9) & 0xffff;
     const std::uint32_t drag = std::uint32_t(std::int32_t((s << 16) - s) >> 8) & 0xffff;
-    const std::uint32_t used = std::uint32_t(rate::third(int(std::int32_t(drag) >= 0x2000 ? 0x2000 : drag)));
+    const std::uint32_t used = std::uint32_t(rate::integrate(obj, &rate::Car::drag, int(std::int32_t(drag) >= 0x2000 ? 0x2000 : drag)));
     const std::uint32_t v = G<uint>(obj + 0x48).get() - used;
     G<uint>(obj + 0x48) = v;
     G<uint>(obj + 0x50) = v;
@@ -583,7 +458,8 @@ void f_0600c970(int obj_) {
     const std::uint32_t obj = std::uint32_t(obj_);
     const int section = G<int>(obj + 0x1ec).get();
     if (section >= 69 && section <= 98)
-        G<int>(obj + 0xc) = G<int>(obj + 0xc).get() + G<short>(0x0605a1e0 + (section - 69) * 2).get();
+        G<int>(obj + 0xc) = G<int>(obj + 0xc).get() +
+                              rate::integrate(obj, &rate::Car::speed, G<short>(0x0605a1e0 + (section - 69) * 2).get());
 }
 
 // 0x0600c994: the player's (0x0607e944) lane: of the 8 course-line points of the next section (+0x1ec + 1; the table at

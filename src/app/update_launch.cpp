@@ -84,7 +84,8 @@ bool update_to(const upd::Endpoints& e, const upd::Version& v, const std::string
 bool played_by_hand(const std::vector<std::string>& args) {
     for (const std::string& a : args)
         if (a == "--input" || a == "--fields" || a == "--frame-log" || a == "--window" || a == "--settings-shot" ||
-            a == "--out" || a == "--hidden" || a == "--unpaced")
+            a == "--out" || a == "--hidden" || a == "--unpaced" || a == "--hold" || a == "--tick-from" ||
+            a == "--tick-now")
             return false;
     return true;
 }

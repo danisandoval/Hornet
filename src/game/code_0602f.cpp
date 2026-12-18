@@ -46,10 +46,23 @@ void f_0602eff0() {
 // rest (0x38) and +0xd0 eased by 0x71c (to 0 once it would cross).
 void f_0602f0e8() {
     const std::uint32_t obj = G<uint>(0x0607e944);
-    // (At 60, D0007: the half-way filter as a cube-root easing; the ease to 0 by thirds.)
+    // (At 60, D0007 "Handling at 60": the half-way filter following its moving target, the wheel +0xb0 (its last
+    // step's in +0xb4), as the tick follows it (rate::follow); the ease to 0 by thirds.)
     if (rate::thirds()) {
-        const int d0 = G<int>(obj + 0xd0);
-        G<int>(obj + 0xd0) = d0 + rate::ease(0x8000, G<int>(obj + 0xb0).get() * 0x100 - d0);
+        const int filtered = G<int>(obj + 0xd0);
+        const int wheel = G<int>(obj + 0xb0).get() * 0x100;
+        int previous = G<int>(obj + 0xb4).get() * 0x100;
+        // The digital wheel restarts at centre on a reversal. Only its
+        // new ramp contributes velocity. Extend the linear part back
+        // through the five-unit dead zone to the ramp's starting point.
+        if (G<short>(obj + 0x9e).get() == 0) {
+            if (wheel == 0) previous = 0;
+            else if (previous == 0 || (previous < 0) != (wheel < 0)) {
+                constexpr int dead = (5 * 0xff / 0x96) * 0x100;
+                previous = wheel > 0 ? -dead : dead;
+            }
+        }
+        G<int>(obj + 0xd0) = rate::follow(0x8000, filtered, wheel, previous);
     } else {
         G<int>(obj + 0xd0) = (G<int>(obj + 0xb0).get() * 0x100 + G<int>(obj + 0xd0).get()) >> 1;
     }
@@ -62,7 +75,7 @@ void f_0602f0e8() {
     G<int>(obj + 0x90) = 0x38;
     G<int>(obj + 0x74) = 0x38;
     int v = G<int>(obj + 0xd0);
-    v = v < 0 ? v + rate::third(0x71c) : v - rate::third(0x71c);
+    v += rate::integrate(obj, &rate::Car::steering, v < 0 ? 0x71c : -0x71c);
     G<int>(obj + 0xd0) = v < 0 ? v : 0;
 }
 
@@ -74,7 +87,8 @@ namespace {
 int rev_step(std::uint32_t obj) {
     int d = G<int>(obj + 0xe0).get() + G<int>(obj + 0xc0).get() - G<int>(obj + 0xe4).get();
     const std::uint32_t pair = 0x0602f3cc + std::uint32_t(G<short>(obj + 0xdc).get() * 8);
-    const int lo = rate::third(G<int>(pair)), hi = rate::third(G<int>(pair + 4));
+    const int lo = rate::integrate(obj, &rate::Car::rev_down, G<int>(pair));
+    const int hi = rate::integrate(obj, &rate::Car::rev_up, G<int>(pair + 4));
     if (d > lo) {
         if (hi < d) d = hi;
     } else {
@@ -95,7 +109,7 @@ std::uint32_t mul_hi(int a, int b) { return f_06027552(a, b) >> 16; }
 void f_0602f17c() {
     const std::uint32_t obj = G<uint>(0x0607e944);
     int t = G<int>(obj + 0xd8);
-    if (t != 0 && rate::full()) t = t >= 0 ? t - 1 : t + 1;  // (a count of ticks: sub-step 0 at 60)
+    if (t != 0 && rate::elapsed(obj + 0xd8, t)) t = t >= 0 ? t - 1 : t + 1;
     G<int>(obj + 0xd8) = t;
     const int gear = G<short>(obj + 0xdc);
     const int target = G<int>(obj + 0xe0);
@@ -123,14 +137,12 @@ void f_0602f17c() {
 void f_0602f270() {
     const std::uint32_t obj = G<uint>(0x0607e944);
     int t = G<int>(obj + 0xd8);
-    // At 60 (D0007) the count steps on sub-step 0 and the downshift's blip every sub-step while it runs (+0xc4 by
-    // thirds): five ticks of it, as at 20 Hz.
     if (t < 0 && rate::thirds()) {
         const int c4 = G<int>(obj + 0xc4);
         G<int>(obj + 0xe0) = c4;
-        G<int>(obj + 0xc4) = c4 - rate::third(0xfa);
+        G<int>(obj + 0xc4) = c4 - rate::integrate(obj, &rate::Car::clutch, 0xfa);
     }
-    if (t != 0 && rate::full()) {
+    if (t != 0 && rate::elapsed(obj + 0xd8, t)) {
         if (t >= 0) {
             G<int>(obj + 0xd8) = t - 1;
         } else {
@@ -189,21 +201,20 @@ void f_0602f3ec() {
     if (d < 0) d = 0;
     else if (d > 0x2aaa) d = 0x2aaa;
     else if (d > 0xaaa) d = 0xaaa;
-    G<int>(obj + 0x48) = G<int>(obj + 0x48).get() - rate::third(d);  // (the wheels' roll: thirds at 60)
+    G<int>(obj + 0x48) = G<int>(obj + 0x48).get() - rate::integrate(obj, &rate::Car::roll, d);  // (the wheels' roll: thirds at 60)
     if (G<int>(obj + 0xc0).get() != 0) d = 0x2aaa;
-    G<int>(obj + 0x50) = G<int>(obj + 0x50).get() - rate::third(d);
+    G<int>(obj + 0x50) = G<int>(obj + 0x50).get() - rate::integrate(obj, &rate::Car::rear_roll, d);
 }
 
 // 0x0602f474: the bump step: the halfword +0xd4 counts down; +0x114 = the word 0x060477d8[k], k = 0 when it was
 // already 0, else 1, 2 or 3 for a new count of 0, 1 or 2, and 4 above.
 void f_0602f474() {
-    if (!rate::full()) return;  // (a count of ticks and the force it holds: sub-step 0 at 60)
     const std::uint32_t obj = G<uint>(0x0607e944);
     int k = 0;
     int n = G<short>(obj + 0xd4);
     if (n != 0) {
+        if (rate::elapsed(obj + 0xd4, n)) G<short>(obj + 0xd4) = short(n - 1);
         --n;
-        G<short>(obj + 0xd4) = short(n);
         k = n == 0 ? 1 : n == 1 ? 2 : n == 2 ? 3 : 4;
     }
     G<uint>(obj + 0x114) = G<uint>(0x060477d8 + std::uint32_t(k) * 4).get();
@@ -216,7 +227,7 @@ void f_0602f4b4() {
     if (G<uint>(0x0607eae0).get() != 0) return;
     const std::uint32_t obj = G<uint>(0x0607e944);
     const int timer = G<short>(obj + 0xd6);
-    if (timer > 0 && rate::full()) G<short>(obj + 0xd6) = short(timer - 1);
+    if (timer > 0 && rate::elapsed(obj + 0xd6, timer)) G<short>(obj + 0xd6) = short(timer - 1);
     const int x = G<int>(obj + 0x10), z = G<int>(obj + 0x18);
     std::uint32_t other = G<uint>(0x0607e948);
     std::uint32_t n = G<uint>(0x0607ea98);
@@ -427,23 +438,55 @@ namespace {
 // 0x0602fda4's pedals: the accelerator +0x74 rises by 10 (to 0xb8 from 0xa0 up; not above 0xb8) with +0x6c = 1, or
 // falls (by 1 from 0xb0 up, else by a sixteenth, to 0x38 below 0x6f) with +0x6c = 0; the brake +0x90 (old value in
 // +0x8c) rises by 40 while at most 0xb8 (+0x88 = 1) or halves down to 0x38 (+0x88 = 0).
-// At 60 (D0007) the pedals step every sub-step: the rises by thirds, the falls by cube roots of their factors (15/16,
-// 1/2).
+// Preserve fractional pedal travel between samples. A write by another
+// controller (crash, replay, pit) replaces the corresponding accumulator.
 void race_pedals(std::uint32_t obj, bool gas, bool brake) {
     int a = G<int>(obj + 0x74);
+    if (rate::thirds() && rate::slot(obj) < 40) {
+        auto& car = rate::state().motion.cars[rate::slot(obj)];
+        const int b = G<int>(obj + 0x90);
+        auto& x = car.gas_q16;
+        auto& y = car.brake_q16;
+        constexpr int unit = 65536;
+        if ((x + unit / 2) / unit != a) x = a * unit;
+        if ((y + unit / 2) / unit != b) y = b * unit;
+        if (gas) {
+            x += car.throttle.advance(10 * unit);
+            if (x >= 0xa0 * unit) x = 0xb8 * unit;
+        } else if (x > 0xaf * unit) {
+            // Finish the slow release through the first integer below 0xb0.
+            x += car.throttle.advance(-unit);
+        } else {
+            // The original subtracts floor(a / 16). Centre the decay
+            // on the midpoint of the discarded four bits.
+            constexpr int centre = 15 * unit / 2;
+            x = centre + rate::scale(0xf000, x - centre);
+            if (x < 0x6f * unit) x = 0x38 * unit;
+        }
+        if (brake) {
+            if (y <= 0xb8 * unit) y += car.brake.advance(40 * unit);
+        } else {
+            y = std::max(0x38 * unit, rate::scale(0x8000, y));
+        }
+        G<int>(obj + 0x6c) = int(gas);
+        G<int>(obj + 0x88) = int(brake);
+        G<int>(obj + 0x8c) = b;
+        G<int>(obj + 0x74) = (x + unit / 2) / unit;
+        G<int>(obj + 0x90) = (y + unit / 2) / unit;
+        return;
+    }
     if (gas) {
         G<int>(obj + 0x6c) = 1;
         if (a <= 0xb8) {
-            a += rate::third(10);
+            a += 10;
             if (a >= 0xa0) a = 0xb8;
         }
     } else {
         if (a < 0xb0) {
-            if (rate::thirds()) a = rate::scale(0xf000, a);
-            else a -= int(std::uint32_t(a) >> 4);
+            a -= int(std::uint32_t(a) >> 4);
             if (a < 0x6f) a = 0x38;
         } else {
-            a -= rate::third(1);
+            a -= 1;
         }
         G<int>(obj + 0x6c) = 0;
     }
@@ -452,10 +495,9 @@ void race_pedals(std::uint32_t obj, bool gas, bool brake) {
     G<int>(obj + 0x8c) = b;
     if (brake) {
         G<int>(obj + 0x88) = 1;
-        if (b <= 0xb8) b += rate::third(40);
+        if (b <= 0xb8) b += 40;
     } else {
-        if (rate::thirds()) b = rate::scale(0x8000, b);
-        else b -= int(std::uint32_t(b) >> 1);
+        b -= int(std::uint32_t(b) >> 1);
         if (b < 0x38) b = 0x38;
         G<int>(obj + 0x88) = 0;
     }
@@ -464,13 +506,19 @@ void race_pedals(std::uint32_t obj, bool gas, bool brake) {
 
 // 0x0602fda4's digital steering: left (+0xa0 = 1) moves +0xac a seventh of the way to -112, right (+0xa4 = 1) to
 // +112, each from 0 when it was on the other side; neither clears +0xa8, and +0xac, +0xa0, +0xa4 when +0xac was set.
-// At 60 (D0007) every sub-step: the seventh of the way as its cube-root share (rate::ease).
-// (Truncated both ways, as the seventh is, and at least 1 while the seventh would still move: the wheel stops at the
-// original's 6 short of the end, on either side.)
+// At 60 (D0007) every sub-step: the seventh of the way as its cube-root share, rounded (truncated, three steps fell a
+// unit a tick short of the tick's truncated seventh: 15 of the first tick's 16 from the centre, the steer 0.94 of the
+// original's; D0007 "Handling at 60"), and at least 1 while the seventh would still move: the wheel stops at the
+// original's 6 short of the end, on either side.
 int toward(int s, int target) {
     if (!rate::thirds()) return s + f_0602eccc(7, target - s);
     const int d = target - s;
-    int step = d >= 0 ? rate::ease(0x2492, d) : -rate::ease(0x2492, -d);
+    const std::uint64_t share = rate::ease_q32(0x2492);
+    // A new turn starts at centre with an exact 112 / 7 in the
+    // original. Round the first step to nearest so 6 + 5 + 5 reaches 16.
+    const std::int64_t rounding = s == 0 ? 0x80000000LL : 0x55555555LL;
+    const std::int64_t m = (std::int64_t(d < 0 ? -d : d) * std::int64_t(share) + rounding) >> 32;
+    int step = int(d < 0 ? -m : m);
     if (step == 0 && (d >= 7 || d <= -7)) step = d > 0 ? 1 : -1;
     return s + step;
 }
@@ -647,11 +695,13 @@ void f_0602fda4() {
 
 // 0x0602f7bc: the timers +0x166, +0x152 (halfwords) and +0x208 count down to 0.
 void f_0602f7bc() {
-    if (!rate::full()) return;  // (counts of ticks: sub-step 0 at 60)
     const std::uint32_t obj = G<uint>(0x0607e944);
-    if (G<short>(obj + 0x166).get() != 0) G<short>(obj + 0x166) = short(G<short>(obj + 0x166).get() - 1);
-    if (G<short>(obj + 0x152).get() != 0) G<short>(obj + 0x152) = short(G<short>(obj + 0x152).get() - 1);
-    if (G<int>(obj + 0x208).get() != 0) G<int>(obj + 0x208) = G<int>(obj + 0x208).get() - 1;
+    if (G<short>(obj + 0x166).get() != 0 && rate::elapsed(obj + 0x166, G<short>(obj + 0x166).get()))
+        G<short>(obj + 0x166) = short(G<short>(obj + 0x166).get() - 1);
+    if (G<short>(obj + 0x152).get() != 0 && rate::elapsed(obj + 0x152, G<short>(obj + 0x152).get()))
+        G<short>(obj + 0x152) = short(G<short>(obj + 0x152).get() - 1);
+    if (G<int>(obj + 0x208).get() != 0 && rate::elapsed(obj + 0x208, G<int>(obj + 0x208).get()))
+        G<int>(obj + 0x208) = G<int>(obj + 0x208).get() - 1;
 }
 
 // 0x0602f7ea: the player's car sounds (0x0607e944): the course's skid zones (count and offset at 0x0602fd3c[course],

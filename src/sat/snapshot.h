@@ -65,14 +65,11 @@ struct Snapshot {
     std::array<std::uint8_t, 8> rate_replay_sub{};
     std::uint32_t rate_record_slot = 0, rate_replay_slot = 0;
     std::uint16_t rate_effect_edge = 0;
-    std::int32_t rate_spin_target = 0, rate_spin_diff = 0;
-    std::array<std::uint64_t, 40> rate_paid{};
+    std::array<std::int32_t, 3> rate_yaw_late{};
+    std::int32_t rate_front_target = 0;
+    std::uint64_t rate_steer_field = 0;
+    Motion rate_motion{};
     std::uint32_t rate_passes = 0;
-    std::array<std::array<std::int32_t, 8>, 40> rate_follow{};
-    std::array<std::array<std::int16_t, 8>, 12> rate_sprite_follow{};
-    std::array<std::int32_t, 6> rate_zoom{};
-    std::uint8_t rate_zoom_done = 3;
-    std::int32_t rate_zoom_at = 0;
     std::vector<std::shared_ptr<const void>> parts;  // in registration order
 };
 

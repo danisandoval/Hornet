@@ -141,12 +141,19 @@ int main() {
         draw_now();
         CHECK(vdp1->drawn().start == set);
         CHECK(vdp1->carried() == set);
+        m.rate.motion.cars[1].x.advance(-1);
+        m.rate.motion.channels[42].advance(1);
+        m.rate.motion.cars[1].impact(2);
         const sat::Snapshot snap = sat::save_snapshot(m);
+        m.rate.motion = {};
         put(0x00, {0x000a, 0, 0, 0, 0, 0, 10, 20});  // local (10,20)
         put(0x20, {0x8000});
         draw_now();
         CHECK(vdp1->carried().local_x == 10 && vdp1->drawn().start == set);
         sat::load_snapshot(m, snap);
+        CHECK_EQ(m.rate.motion.cars[1].x.carry, -1);
+        CHECK_EQ(m.rate.motion.channels[42].carry, 1);
+        CHECK(!m.rate.motion.cars[1].impact(2));
         CHECK(vdp1->carried() == set);
         CHECK(vdp1->drawn().start == set);
         std::copy(kept.begin(), kept.end(), v.begin());

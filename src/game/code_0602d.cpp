@@ -73,7 +73,21 @@ struct SlideRule {
 
 void steering_response(const SlideRule& rule) {
     const std::uint32_t obj = G<uint>(0x0607e944);
-    const int yaw = G<int>(obj + 0x154);
+    // At 60 (D0007 "Handling at 60") the yaw step +0x154 is read a tick late, as the tick reads the one its geometry
+    // left a tick before: the yaw fed back into the rear slip a field late made the slip and the yaw feed each other
+    // three times as fast (issue #3: the rear slip's change 1.4-2 times the original's in a held turn).
+    int yaw = G<int>(obj + 0x154);
+    auto& rs = rate::state();
+    const std::uint64_t field = sat::machine().field;
+    const bool steady = rs.steer_field != 0 && rs.steer_field + 1 == field;  // (the last step was the field before)
+    if (rate::thirds()) {
+        auto& late = rs.yaw_late;
+        if (!steady) late.fill(yaw);
+        late[0] = late[1];
+        late[1] = late[2];
+        late[2] = yaw;
+        yaw = late[0];
+    }
     bool may_start = G<short>(obj + 0x166).get() <= 0 && G<int>(obj + 8).get() >= rule.min_speed;
     if (may_start) {
         if (rule.analog) {
@@ -98,18 +112,26 @@ void steering_response(const SlideRule& rule) {
                 m = 4;
             }
             G<short>(obj + 0x168) = short(m);
+            if (rate::thirds() && rate::slot(obj) < 40) rs.motion.cars[rate::slot(obj)].grip = 0;
         }
     }
     int n = G<short>(obj + 0x168);
     if (n > 0) {
         const int drive = G<int>(obj + 0x11c);
         const int dec = (rule.analog ? drive < 0 : drive == 0) ? 3 : 1;
-        if (rate::full()) n -= dec;  // (a count of ticks: sub-step 0 at 60)
-        G<short>(obj + 0x168) = short(n);
         const int full = rule.max_frames << 16;
-        int left = int(std::uint32_t(full) - (std::uint32_t(n) << 16));
-        // At 60 (D0007) the grip comes back by thirds of the tick's count: sub-step 2 is the tick's.
-        if (rate::thirds()) left -= dec * (2 - rate::sub()) * 0x5555;
+        int fraction = 0;
+        if (rate::thirds() && rate::slot(obj) < 40) {
+            auto& consumed = rs.motion.cars[rate::slot(obj)].grip;
+            consumed += dec;
+            n -= consumed / 3;
+            consumed %= 3;
+            fraction = consumed * 0x10000 / 3;
+        } else {
+            n -= dec;
+        }
+        G<short>(obj + 0x168) = short(n);
+        const int left = full - n * 0x10000 + fraction;
         int g = 0;
         if (left >= 0) g = sh2::div64(sh2::widen(sh2::fixmul(left, G<int>(obj + 0x10c))), full);
         G<int>(obj + 0x10c) = g;
@@ -157,7 +179,7 @@ void steering_response(const SlideRule& rule) {
     // root a sub-step, so three compose to the tick's); clipped (the pull back by 3a, or the step by 0x300), a rate:
     // a third. The front slip below eases by the cube root.
     if (rate::thirds() && !clipped) G<int>(obj + 0x5c) = r5c + rate::ease(0xe000, step);
-    else G<int>(obj + 0x5c) = r5c + rate::third(moved - ((moved - r5c) >> 3) - r5c);
+    else G<int>(obj + 0x5c) = r5c + rate::integrate(obj, &rate::Car::slip, moved - ((moved - r5c) >> 3) - r5c);
 
     const int front_load = mul_shr24(G<short>(obj + 0xcc), sh2::fixmul(G<int>(obj + 0x140), G<int>(obj + 0x108)));
     const int fa = speed2 == 0 ? 0x4000 : load_angle(obj, front_load, speed2, 0x7e);
@@ -187,8 +209,18 @@ void steering_response(const SlideRule& rule) {
     }
     int front = f_0602eccc(scale, f << 8) - diff;
     const int r58 = G<int>(obj + 0x58);
-    if (rate::thirds()) front = r58 + rate::ease(0xe000, front - r58);
-    else front -= (front - r58) >> 3;
+    // At 60 (D0007 "Handling at 60") the front slip follows its target (which cancels most of the steer) as the tick
+    // does, 7/8 of a move at once (rate::follow); by the cube root it let each step of the steer through half
+    // uncancelled, and the car turned and slid more while the steer moved.
+    if (rate::thirds()) {
+        const int target = front;
+        front = steady ? rate::follow(0xe000, r58, target, rs.front_target) : r58 + rate::ease(0xe000, front - r58);
+        rs.front_target = target;
+        rs.steer_field = field;
+    } else {
+        rs.steer_field = 0;
+        front -= (front - r58) >> 3;
+    }
     G<int>(obj + 0x58) = front;
     if (G<int>(obj + 8).get() > 0x41) {
         const int s = G<int>(obj + 0x5c);
@@ -232,13 +264,12 @@ void f_0602d7e4() {
 void f_0602d814() {
     const std::uint32_t obj = G<uint>(0x0607e944);
     const int before = G<int>(obj + 0xc);
-    const int speed = before + rate::third(G<int>(obj + 0xfc).get());  // (thirds at 60)
+    const int speed = before + rate::integrate(obj, &rate::Car::speed, G<int>(obj + 0xfc).get());  // (thirds at 60)
     G<int>(obj + 0xc) = speed;
     if (speed < 0) {
         G<int>(obj + 0xc) = 0;
         G<int>(obj + 0xfc) = 0;
     }
-    rate::state().dspeed = G<int>(obj + 0xc).get() - before;  // (for the move at 60, 0x0602d8bc)
     const int gear = G<short>(obj + 0xdc);
     const int wheel = int(f_06027552(G<int>(obj + 0xc), G<int>(0x060477bc + std::uint32_t(gear * 4))));
     const int raw = int(f_06027552(wheel, 0x0221ac91) >> 16);
@@ -266,6 +297,11 @@ void f_0602d82a() {
     G<int>(obj + 0xe8) = excess >= 0 ? excess : 0;
 }
 
+// 0x0602d88e: register-saving wrapper for the player's move.
+void f_0602d88e() {
+    f_0602d8bc();
+}
+
 // 0x0602d8bc: the move: the old position into +0x38 / +0x3c; normally +0x20 = the heading +0x30 and the car moves
 // by the speed +0xc along the direction +0x28 (the steps kept in +0x18c / +0x190); in a spin (+0x250 set) the heading
 // +0x30 turns by +0x24c / 15 (left with flags 0x300 of +0, else right), the direction is +0x248, the speed is scaled by
@@ -275,18 +311,30 @@ namespace {
 // The common move of 0x0602d8bc / 0x0602d924 / 0x0602e450: the old position into +0x38 / +0x3c, then the position
 // steps by `step` along `dir` (the steps kept in +0x18c / +0x190). At 60 (D0007) the position takes a third of the
 // tick's step; +0x18c / +0x190 keep the whole tick's (a per-tick velocity, read as one).
-// `extra`: added to the position's step only (the player's move at 60, below).
-void move_along(std::uint32_t obj, int dir, int step, int extra = 0) {
+void move_along(std::uint32_t obj, int dir, int step) {
     const int x = G<int>(obj + 0x10), z = G<int>(obj + 0x18);
     G<int>(obj + 0x38) = x;
     G<int>(obj + 0x3c) = z;
     const int c = f_06027344(dir), s = f_06027348(dir);
     const int sx = int(f_06027552(s, step));
     G<int>(obj + 0x18c) = sx;
-    G<int>(obj + 0x10) = x + rate::third(extra != 0 ? int(f_06027552(s, step + extra)) : sx);
+    G<int>(obj + 0x10) = x + rate::integrate(obj, &rate::Car::x, sx);
     const int sz = int(f_06027552(c, step));
     G<int>(obj + 0x190) = sz;
-    G<int>(obj + 0x18) = z + rate::third(extra != 0 ? int(f_06027552(c, step + extra)) : sz);
+    G<int>(obj + 0x18) = z + rate::integrate(obj, &rate::Car::z, sz);
+}
+
+// The original spin advances by the damped speed k*v each 50 ms.
+// With c = cbrt(k), native speeds are c*v, c^2*v, c^3*v. The coupled
+// displacement operator multiplies each by c^2/(1+c+c^2), so three
+// updates cover k*v even though the first two are faster. Each field
+// uses only the speed and drag at that instant. move_along divides by 3.
+int spin_travel(int speed, int drag) {
+    if (!rate::thirds() || drag == 0x10000) return speed;
+    constexpr std::int64_t unit = 1LL << 24;
+    const auto c = std::int64_t(rate::root_q32(drag) >> 8);
+    const auto square = c * c / unit;
+    return int(3 * square * speed / (unit + c + square));
 }
 
 // 0x0602d924 (r0 = the object, no Ghidra function of its own as a branch): the move in a spin (+0x250 set): the
@@ -294,7 +342,7 @@ void move_along(std::uint32_t obj, int dir, int step, int extra = 0) {
 // +0x248, the speed +0xc is scaled by 0x0602e8b8[+0x250] and the step is that speed (0x6aaa at speeds +8 of 40 and
 // below).
 void spin_move(std::uint32_t obj) {
-    const int turn = rate::third(f_0602eccc(15, G<int>(obj + 0x24c)));
+    const int turn = rate::integrate(obj, &rate::Car::yaw, f_0602eccc(15, G<int>(obj + 0x24c)));
     int heading = G<int>(obj + 0x30);
     heading = (G<uint>(obj).get() & 0x300) != 0 ? heading + turn : heading - turn;
     G<int>(obj + 0x30) = heading;
@@ -302,18 +350,10 @@ void spin_move(std::uint32_t obj) {
     const int d = G<int>(obj + 0x248);
     G<int>(obj + 0x28) = d;
     const int scale = G<int>(0x0602e8b8 + std::uint32_t(G<short>(obj + 0x250).get() * 4));
-    int step = rate::scale(scale, G<int>(obj + 0xc));
-    G<int>(obj + 0xc) = step;
-    // At 60 (D0007) each third moves by the tick's end speed (the speed scaled by the sub-steps still to come), as
-    // the tick moves by its scaled speed: the thirds add up to it.
-    int extra = 0;
-    if (rate::thirds()) {
-        int end = step;
-        for (int s = rate::sub(); s < 2; ++s) end = rate::scale(scale, end);
-        extra = end - step;
-    }
-    if (G<int>(obj + 8).get() <= 40) step = 0x6aaa, extra = 0;
-    move_along(obj, -d, step, extra);
+    const int speed = rate::scale(scale, G<int>(obj + 0xc));
+    G<int>(obj + 0xc) = speed;
+    const int step = G<int>(obj + 8).get() <= 40 ? 0x6aaa : spin_travel(speed, scale);
+    move_along(obj, -d, step);
 }
 
 }  // namespace
@@ -322,10 +362,7 @@ void f_0602d8bc() {
     const std::uint32_t obj = G<uint>(0x0607e944);
     if (G<short>(obj + 0x250).get() == 0) {
         G<int>(obj + 0x20) = G<int>(obj + 0x30).get();
-        // At 60 (D0007) the tick moves the car by its speed after the tick's change (v0 + a); three thirds of the
-        // speed after each sub-step's change would add up to v0 + 2a/3, so each also takes its own change once more
-        // (Stratos's fix 2 for halves): the thirds add up to v0 + a.
-        move_along(obj, -G<int>(obj + 0x28).get(), G<int>(obj + 0xc), rate::thirds() ? rate::state().dspeed : 0);
+        move_along(obj, -G<int>(obj + 0x28).get(), G<int>(obj + 0xc));
     } else {
         spin_move(obj);
     }
@@ -353,7 +390,7 @@ int pit_step(int target, int current, int frames) {
 // A camera value moves `step` towards `target`, landing on it.
 // (At 60 a third of the step each sub-step, D0007 step 11.)
 void pit_approach(std::uint32_t target, std::uint32_t current, std::uint32_t step) {
-    const int t = G<int>(target), c = G<int>(current), s = rate::third(G<int>(step));
+    const int t = G<int>(target), c = G<int>(current), s = rate::advance(current, G<int>(step));
     if (t >= c) {
         const int n = c + s;
         G<int>(current) = t >= n ? n : t;
@@ -382,7 +419,7 @@ void pit_state0() {
     }
     const int target = G<int>(0x0602ecac + pit_course());
     const int yaw = G<int>(0x06063ef0);
-    const int climb = rate::third(0x100);
+    const int climb = rate::advance(0x06063ef0, 0x100);
     if (target > yaw && target > yaw + climb) G<int>(0x06063ef0) = yaw + climb;
     else G<int>(0x06063ef0) = target;
     if (tick && G<int>(G<uint>(0x0607e940).get() + 8).get() == 0) {
@@ -620,7 +657,7 @@ void f_0602e4bc() {
     const int want = std::int16_t(-bearing);
     const int heading = std::int16_t(G<uint>(car + 0x28).get());
     int turn = std::int16_t(want - heading);
-    const int most = rate::third(0x100);  // (a third of the tick's turn at 60, D0007 step 11)
+    const int most = rate::advance(car + 0x28, 0x100);  // (a third of the tick's turn at 60, D0007 step 11)
     turn = turn > -most ? (turn > most ? most : turn) : -most;
     const int h = std::int16_t(turn + heading);
     G<int>(car + 0x30) = h;

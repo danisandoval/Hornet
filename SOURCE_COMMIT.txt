@@ -1,3 +1,3 @@
-Hornet 1.0.1
-Exported from the author's private repository at commit 62ba4d9823503edc88d778e2652c7cc098748dcb.
+Hornet 1.0.2
+Exported from the author's private repository at commit d008d3faabcddda5ba300634a369e3e164a4eddc.
 Source: https://github.com/danisandoval/Hornet

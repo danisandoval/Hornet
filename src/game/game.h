@@ -22,10 +22,6 @@ bool at_frame_point(const sat::Machine& m);
 void frame_wait_finish();
 void frame_end_tail();
 void main_loop();
-// At 60, for objects that step every sub-step (D0007 steps 10, 11): no pose follows a whole tick (code_0600e.cpp).
-void follow_none();
-// At a scene change: the followed poses' and the effect sprites' thirds still to come of the tick (code_0600e.cpp).
-void finish_thirds();
 // The race record at 60 (code_0602f.cpp): record_tick after sub-step 0 wrote the tick's pair at `slot`, record_sub
 // for sub-steps 1 and 2; replay_pair gives the replaying car's pair for this step (and keeps its slot).
 void record_tick(std::uint32_t slot);

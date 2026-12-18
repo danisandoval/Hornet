@@ -135,8 +135,8 @@ void f_06022140() {
                 // At 60 (D0007 step 10) the hop moves and turns by thirds, its height between the last row and this
                 // one ((sub + 1) / 3 of the way: sub-step 2 at the row, the tick's own), and the row counts on the
                 // tick's last sub-step.
-                G<int>(e) = G<int>(e).get() - rate::third(G<int>(e + 0xc).get());
-                G<int>(e + 8) = G<int>(e + 8).get() + rate::third(G<int>(e + 0x10).get());
+                G<int>(e) = G<int>(e).get() - rate::advance(e, G<int>(e + 0xc).get());
+                G<int>(e + 8) = G<int>(e + 8).get() + rate::advance(e + 8, G<int>(e + 0x10).get());
                 x() = G<int>(e).get();
                 z() = G<int>(e + 8).get();
                 if (!scenery_ground(e, vec, face)) {
@@ -145,15 +145,11 @@ void f_06022140() {
                     continue;
                 }
                 const std::uint32_t row = path + step.get() * 8;
-                int height = G<int>(row).get();
-                if (rate::thirds() && step.get() > 0) {
-                    const int was = G<int>(row - 8).get();
-                    height = was + int((std::int64_t(height) - was) * (rate::sub() + 1) / 3);
-                }
+                const int height = G<int>(row).get();
                 y() = y().get() + int(f_06027552(scale.get(), height));
                 y() = lift(y().get(), kind);
-                G<short>(e + 0x14) = short(G<short>(e + 0x14).get() + rate::third(G<short>(row + 4).get()));
-                G<short>(e + 0x16) = short(G<short>(e + 0x16).get() + rate::third(G<short>(row + 6).get()));
+                G<short>(e + 0x14) = short(G<short>(e + 0x14).get() + rate::advance(e + 0x14, G<short>(row + 4).get()));
+                G<short>(e + 0x16) = short(G<short>(e + 0x16).get() + rate::advance(e + 0x16, G<short>(row + 6).get()));
                 if (rate::last()) step = step.get() + 1;
             } else {
                 x() = G<int>(e).get();

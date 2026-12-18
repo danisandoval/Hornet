@@ -25,57 +25,22 @@ void f_06017116(undefined1 index) {
 
 // 0x0601712c: runs the race end's effects: each of the 18 records with a type calls that type's handler from the
 // table 0x0605bc14 (copied to the stack by the SH-2) with its index.
-// At 60 (D0007) the effects step in whole ticks on sub-step 0, so their states, counters and scripts are the 20 Hz
-// game's exactly; the letters' sprite corners move by thirds (Machine::Rate::sprite_follow): a
-// sprite showing the same character before and after the tick spreads the tick's change of its corners over the
-// three steps, any other takes its new corners at once.
+// Script commands retain their authored duration. Keep edges until dispatch,
+// then use the sprite data directly, including character changes and cuts.
 void f_0601712c() {
+    const auto edges = G<ushort>(0x06063d9a).get();
     if (rate::thirds()) {
-        auto& follow = rate::state().sprite_follow;
-        constexpr std::uint32_t kSprites = 12;
-        auto sprite = [](std::uint32_t k) { return 0x06085490 + k * 0x18; };
-        const int sub = rate::sub();
-        // The effects that read the pad (the time attack's choice, effect type 21) see the tick's edges: those of
-        // sub-steps 1 and 2 are kept for the next sub-step 0.
-        auto& edge_latch = rate::state().effect_edge;
-        if (sub != 0) {
-            edge_latch = std::uint16_t(edge_latch | G<ushort>(0x06063d9a).get());
-            for (std::uint32_t k = 0; k < kSprites; ++k)
-                for (std::uint32_t w = 0; w < 8; ++w) {
-                    const std::uint32_t a = sprite(k) + 8 + w * 2;
-                    G<ushort>(a) = ushort(G<ushort>(a).get() + rate::third_of(follow[k][w], sub));
-                }
-            return;
-        }
-        std::array<std::array<std::uint16_t, 8>, kSprites> before{};
-        std::array<std::uint32_t, kSprites> key{};
-        for (std::uint32_t k = 0; k < kSprites; ++k) {
-            key[k] = G<uint>(sprite(k) + 4);
-            for (std::uint32_t w = 0; w < 8; ++w) before[k][w] = G<ushort>(sprite(k) + 8 + w * 2);
-        }
-        {
-            const std::uint16_t edges = G<ushort>(0x06063d9a);
-            G<ushort>(0x06063d9a) = std::uint16_t(edges | edge_latch);
-            edge_latch = 0;
-            rate::WholeTicks ticks;
-            f_0601712c();
-            G<ushort>(0x06063d9a) = edges;
-        }
-        for (std::uint32_t k = 0; k < kSprites; ++k) {
-            const bool same = key[k] == G<uint>(sprite(k) + 4).get() && G<ushort>(sprite(k) + 6).get() != 0;
-            for (std::uint32_t w = 0; w < 8; ++w) {
-                const std::uint32_t a = sprite(k) + 8 + w * 2;
-                const std::int16_t d = same ? std::int16_t(G<ushort>(a).get() - before[k][w]) : 0;
-                follow[k][w] = d;
-                G<ushort>(a) = ushort(G<ushort>(a).get() - (d - rate::third_of(d, 0)));
-            }
-        }
-        return;
+        auto& pending = rate::state().effect_edge;
+        pending |= edges;
+        if (!rate::full()) return;
+        G<ushort>(0x06063d9a) = pending;
+        pending = 0;
     }
     for (std::uint32_t i = 0; i < 0x12; ++i) {
         const std::uint32_t type = G<byte>(effect(i));
         if (type != 0) call(G<uint>(0x0605bc14 + (type - 1) * 4), i);
     }
+    if (rate::thirds()) G<ushort>(0x06063d9a) = edges;
 }
 
 // 0x060172bc: clears the 18 effect records and their sprite records.
@@ -225,7 +190,7 @@ void f_06017814() {
     // third with them; the in-between steps of the snap's tick hold it); the sign counters once a tick.
     const bool tick = rate::full();
     f_06026dbc();
-    G<int>(0x06085fac) = G<int>(0x06085fac).get() - rate::third(0x333);
+    G<int>(0x06085fac) = G<int>(0x06085fac).get() - rate::advance(0x06085fac, 0x333);
     f_06026e2e(G<uint>(0x06048128).get(), G<uint>(0x0604812c).get(), 0u - G<uint>(0x06048130).get());
     f_06026ede(G<int>(0x06085fac).get());
     f_06031d8c(Ptr<uint>(0x00237d88u), 8);
@@ -237,7 +202,7 @@ void f_06017814() {
         G<ushort>(0x0605be18) = 0;
         G<int>(0x06085fbc) = G<int>(0x06085fbc).get() - 0x1ccb;
     } else if (tick || G<ushort>(0x0605be18).get() != 1) {
-        G<int>(0x06085fbc) = G<int>(0x06085fbc).get() + rate::third(0x333);
+        G<int>(0x06085fbc) = G<int>(0x06085fbc).get() + rate::advance(0x06085fbc, 0x333);
     }
     f_06026e2e(G<uint>(0x06048134).get(), G<uint>(0x06048138).get(), 0u - G<uint>(0x0604813c).get());
     f_06026f2a(G<int>(0x06085fbc).get());
@@ -395,8 +360,8 @@ void f_06017cec() {
     G<ushort>(0x0605be36) = (at >= 0xa8 && at <= 0xc1) ? 1 : 0;
     G<ushort>(0x0605be38) = (at >= 0x4b && at <= 0x57) ? 4 : 0;
     if (at >= 0x89 && at <= 0xb6) {
-        G<int>(0x0605be10) = G<int>(0x0605be10).get() + rate::third(0x333);
-        G<int>(0x0605be14) = G<int>(0x0605be14).get() + rate::third(0x666);
+        G<int>(0x0605be10) = G<int>(0x0605be10).get() + rate::advance(0x0605be10, 0x333);
+        G<int>(0x0605be14) = G<int>(0x0605be14).get() + rate::advance(0x0605be14, 0x666);
         for (std::uint32_t n = 0; n < 14; ++n) {
             f_06026dbc();
             const std::uint32_t rec = 0x06048078 + ((n & 0xff) * 12 & 0xff);

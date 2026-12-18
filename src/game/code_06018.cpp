@@ -217,28 +217,28 @@ void f_06018320() {
             break;
         // (The turn by itself by thirds at 60, D0007 step 10; a press's step stays one press.)
         case 1:
-            G<int>(kB) = G<int>(kB).get() + rate::third(0x100);
+            G<int>(kB) = G<int>(kB).get() + rate::advance(kB, 0x100);
             if (G<int>(kB).get() >= 0x10000) {
                 G<int>(kB) = 0x10000;
                 next();
             }
             break;
         case 2:
-            G<int>(kA) = G<int>(kA).get() + rate::third(0x200);
+            G<int>(kA) = G<int>(kA).get() + rate::advance(kA, 0x200);
             if (G<int>(kA).get() >= 0x8000) {
                 G<int>(kA) = 0x8000;
                 next();
             }
             break;
         case 3:
-            G<int>(kB) = G<int>(kB).get() + rate::third(0x100);
+            G<int>(kB) = G<int>(kB).get() + rate::advance(kB, 0x100);
             if (G<int>(kB).get() >= 0x20000) {
                 G<int>(kB) = 0x20000;
                 next();
             }
             break;
         case 4:
-            G<int>(kA) = G<int>(kA).get() + rate::third(0x200);
+            G<int>(kA) = G<int>(kA).get() + rate::advance(kA, 0x200);
             if (G<int>(kA).get() >= 0x10000) {
                 G<int>(kA) = 0;
                 next();
