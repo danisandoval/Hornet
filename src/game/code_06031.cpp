@@ -277,9 +277,12 @@ std::uint32_t sort_key(const Projector& w, unsigned mode, const std::int32_t (&z
 // projected x = mul_high(x, q), y = mul_high(-y, q)), each range checked in turn. The depths go to 0x06032128 and the
 // projected points to 0x06032108 as they are reached, so a culled record leaves the same partial state. Returns false
 // when the record is culled; on true, z and xy hold the depths and the eight projected words.
+// `range_drop` (issue #2): with the modern capture and the wide sides, a record the range check dropped whose four
+// points (the rest projected here, reads only) lie wholly off the 4:3 screen: the wide sides keep it by its corners.
 bool walk_record(const Projector& w, std::uint32_t rec, std::int32_t (&z)[4], std::int32_t (&xy)[8],
-                 bool& screen_drop) {
+                 bool& screen_drop, bool& range_drop) {
     screen_drop = false;
+    range_drop = false;
     const std::uint32_t vx[4] = {vertex_entry(w, rec, 16), vertex_entry(w, rec, 18), vertex_entry(w, rec, 20),
                                  vertex_entry(w, rec, 22)};
     const std::uint16_t mode_word = G<ushort>(rec + 12).get();
@@ -297,7 +300,20 @@ bool walk_record(const Projector& w, std::uint32_t rec, std::int32_t (&z)[4], st
         xy[2 * k + 1] = sh2::mul_high(std::int32_t(0u - std::uint32_t(y)), q);
         G<int>(w.points + 8 * k) = xy[2 * k];
         G<int>(w.points + 4 + 8 * k) = xy[2 * k + 1];
-        if (!in_projected_range(xy[2 * k], xy[2 * k + 1])) return false;
+        if (!in_projected_range(xy[2 * k], xy[2 * k + 1])) {
+            if (!wide::modern() || wide::margin() == 0) return false;
+            for (std::uint32_t j = k + 1; j < 4; ++j) {
+                if (z[j] <= 0) return false;
+                const std::int32_t qj = sh2::div64(std::int64_t(0xa0) << 32, z[j]);
+                xy[2 * j] = sh2::mul_high(G<int>(vx[j]).get(), qj);
+                xy[2 * j + 1] = sh2::mul_high(std::int32_t(0u - std::uint32_t(G<int>(vx[j] + 4).get())), qj);
+            }
+            const auto past = [&xy](auto test) { return test(0) && test(1) && test(2) && test(3); };
+            range_drop = past([&xy](int j) { return xy[2 * j] < -176; }) || past([&xy](int j) { return xy[2 * j] >= 176; }) ||
+                         past([&xy](int j) { return xy[2 * j + 1] < -127; }) ||
+                         past([&xy](int j) { return xy[2 * j + 1] >= 81; });
+            return false;
+        }
     }
     // Screen clip (all four points on the far side of one edge culls): left at -176, right (the listing's last test is
     // a `bt` to the reject, so it is kept literally: x0..x2 at or past 176 and x3 short of it culls), top at -127 and
@@ -320,23 +336,24 @@ void project_records(const Projector& w, int param_1, ushort param_2, int param_
         rec -= 24;
         std::int32_t z[4];
         std::int32_t xy[8];
-        bool screen_drop = false;
-        const bool kept = walk_record(w, rec, z, xy, screen_drop);
+        bool screen_drop = false, range_drop = false;
+        const bool kept = walk_record(w, rec, z, xy, screen_drop, range_drop);
         // The modern capture's corners (game/wide.h): the camera vertices the record indexes (read only). The projector
         // drops a record with a vertex at depth 0 or behind: its near depth is the least positive one.
         wide::Corners cn;
-        if (wide::modern() && (kept || screen_drop)) {
+        if (wide::modern() && (kept || screen_drop || range_drop)) {
             for (std::uint32_t k = 0; k < 4; ++k) {
                 const std::uint32_t v = vertex_entry(w, rec, 16 + 2 * k);
                 for (std::uint32_t c = 0; c < 3; ++c) cn.c[k][c] = G<int>(v + 4 * c).get();
             }
             cn.near_depth = 1;
         }
-        if (!kept && screen_drop && wide::margin() != 0) {
+        if (!kept && (screen_drop || range_drop) && wide::margin() != 0) {
             const std::uint16_t mode_word = G<ushort>(rec + 12).get();
             if ((mode_word & 7u) <= 4)
                 wide::dropped(w.counter == 0x060620d4, G<uint>(w.counter).get(), xy, mode_word,
-                              G<ushort>(rec + 14).get(), std::uint8_t(param_2), sort_key(w, mode_word & 7u, z), cn);
+                              G<ushort>(rec + 14).get(), std::uint8_t(param_2), sort_key(w, mode_word & 7u, z), cn,
+                              range_drop);
         }
         if (kept && wide::modern()) wide::kept(w.counter == 0x060620d4, G<uint>(w.counter).get(), cn);
         if (kept) {

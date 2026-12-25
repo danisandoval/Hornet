@@ -42,9 +42,11 @@ void kept(bool slave, std::uint32_t counter, const Corners& corners);
 // A record the game dropped (the screen test of `on_screen`): kept when the wide screen shows it. `slave`: written by
 // the slave's writers; `counter`: the writer's counter when it was dropped (the records before it); `mode`: the
 // record's mode word (+12); `word6`: its +14 word; `flag`: the writer's flag byte; `key`: the sort key (before the
-// game's -key >> 12); `corners` (modern).
+// game's -key >> 12); `corners` (modern). `range`: dropped by the writer's range check instead (a point past x ±400
+// or its y limits; issue #2): off the 4:3 screen, its points can lie past what a VDP1 command's words hold, so it is
+// kept for the modern renderer only (its camera corners), never as a wide walk command.
 void dropped(bool slave, std::uint32_t counter, const std::int32_t (&xy)[8], std::uint16_t mode, std::uint16_t word6,
-             std::uint8_t flag, std::uint32_t key, const Corners& corners = {});
+             std::uint8_t flag, std::uint32_t key, const Corners& corners = {}, bool range = false);
 // The wide screen's test for a record the game dropped: within x -(176 + m) .. 175 + m (all four points past one edge
 // drops) and the game's y edges.
 bool wide_on_screen(const std::int32_t (&xy)[8]);

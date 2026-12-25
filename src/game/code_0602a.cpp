@@ -58,6 +58,15 @@ V3 fetch(bool short_vertices, std::uint32_t scratch, std::uint32_t vertices, std
     return v;
 }
 
+// The same vertex without the scratch store (the widescreen capture's reads only).
+V3 fetch_read(bool short_vertices, std::uint32_t vertices, std::int32_t index) {
+    if (!short_vertices) return load3(vertices + std::uint32_t(index) * 12u);
+    const std::uint32_t a = vertices + std::uint32_t(index) * 6u;
+    return {std::int32_t(std::uint32_t(std::int32_t(G<short>(a).get())) << 11),
+            std::int32_t(std::uint32_t(std::int32_t(G<short>(a + 2).get())) << 11),
+            std::int32_t(std::uint32_t(std::int32_t(G<short>(a + 4).get())) << 11)};
+}
+
 // The back-face test of a record: its normal rotated by the matrix (no translation) is stored at `normal`; the record
 // is kept when the dot product of the first vertex in camera space with it is positive.
 bool front_facing(std::uint32_t m, std::uint32_t rec, std::uint32_t normal, const V3& v0) {
@@ -138,9 +147,35 @@ void corner(wide::Corners& cn, std::uint32_t k, const V3& c) {
     cn.c[k][2] = c.z;
 }
 
+// A record the writer's range check dropped (issue #2: a point past x ±400 or its y limits, so the record is gone
+// before the screen test; the wide sides then show the sky where it was): with the modern capture and the wide sides,
+// the corners not reached yet are transformed here (reads only) and the four points projected, so the caller can keep
+// it as a side record when it lies wholly off the 4:3 screen. `cn` holds corners 0..`from`. False when a corner is at
+// or behind the near depth (the writer would have dropped it there).
+bool range_rescue(const CachedWriter& w, std::uint32_t rec, std::uint32_t vertices, std::int32_t near, std::uint32_t m,
+                  std::uint32_t from, wide::Corners& cn, std::int32_t (&xy)[8], std::int32_t (&d)[4]) {
+    for (std::uint32_t k = from + 1; k < 4; ++k) {
+        const std::int32_t tag = G<short>(rec + 16 + 2 * k).get();
+        const V3 v = fetch_read(w.short_vertices, vertices, tag);
+        const V3 c{row_dot(m, 0, v) + G<int>(m + 0x24).get(), row_dot(m, 1, v) + G<int>(m + 0x28).get(),
+                   row_dot(m, 2, v) + G<int>(m + 0x2c).get()};
+        if (c.z <= near) return false;
+        corner(cn, k, c);
+    }
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        const V3 c{cn.c[k][0], cn.c[k][1], cn.c[k][2]};
+        if (c.z <= near) return false;
+        project(c, xy[2 * k], xy[2 * k + 1]);
+        d[k] = c.z;
+    }
+    return !on_screen(xy, false);
+}
+
 bool cached_record(const CachedWriter& w, std::uint32_t rec, std::uint32_t vertices, std::int32_t near,
-                   std::int32_t (&xy)[8], bool& screen_drop, wide::Corners& cn) {
+                   std::int32_t (&xy)[8], bool& screen_drop, wide::Corners& cn, bool& range_drop,
+                   std::int32_t (&range_d)[4]) {
     screen_drop = false;
+    range_drop = false;
     cn.near_depth = near;
     const bool modern = wide::modern();
     std::array<V3, 64>* mirror = modern ? &camera_mirror(w.cache) : nullptr;
@@ -199,14 +234,21 @@ bool cached_record(const CachedWriter& w, std::uint32_t rec, std::uint32_t verti
     store3(w.depth, c0);
     if (w.y0_store != 0) G<int>(w.y0_store) = c0.y;
     if ((G<ushort>(rec + 12).get() & 8) == 0 && !front_facing(m, rec, w.normal, c0)) return false;
-    if (!cache_hit(tag0, 0) && !project_store(tag0, c0)) return false;
+    const bool rescue = modern && wide::margin() != 0;
+    if (!cache_hit(tag0, 0) && !project_store(tag0, c0)) {
+        range_drop = rescue && range_rescue(w, rec, vertices, near, m, 0, cn, xy, range_d);
+        return false;
+    }
     for (std::uint32_t k = 1; k < 4; ++k) {
         const std::int32_t tag = G<short>(rec + 16 + 2 * k).get();
         if (cache_hit(tag, k)) continue;
         V3 c;
         if (!transform(tag, c)) return false;
         corner(cn, k, c);
-        if (!project_store(tag, c)) return false;
+        if (!project_store(tag, c)) {
+            range_drop = rescue && range_rescue(w, rec, vertices, near, m, k, cn, xy, range_d);
+            return false;
+        }
     }
     for (std::uint32_t i = 0; i < 8; ++i) xy[i] = G<int>(w.screen + 4 * i).get();
     if (on_screen(xy, w.right_clip_literal)) return true;
@@ -217,13 +259,13 @@ bool cached_record(const CachedWriter& w, std::uint32_t rec, std::uint32_t verti
 // The widescreen capture (game/wide.h): a record a writer dropped at the screen's edges, with its key as the writer
 // would have computed it (modes 5-7 are not code: never kept). Reads only.
 void side(std::uint32_t counter_addr, std::uint32_t rec, const std::int32_t (&xy)[8], std::uint8_t flag,
-          std::uint32_t key_table, const std::int32_t (&d)[4], bool lift, const wide::Corners& cn) {
+          std::uint32_t key_table, const std::int32_t (&d)[4], bool lift, const wide::Corners& cn, bool range) {
     const std::uint16_t mode = G<ushort>(rec + 12).get();
     if ((mode & 7u) > 4) return;
     std::uint32_t key = mode_key(key_table, mode & 7u, d);
     if (lift) key += 0x000a0000u;
     wide::dropped(counter_addr == 0x060620d4, G<uint>(counter_addr).get(), xy, mode, G<ushort>(rec + 14).get(), flag,
-                  key, cn);
+                  key, cn, range);
 }
 
 // The modern capture (game/wide.h): the corners of the record about to be written at the counter.
@@ -233,8 +275,10 @@ void kept_corners(std::uint32_t counter_addr, const wide::Corners& cn) {
 
 // One record of a clipping writer (0x0602a214 / 0x0602bdcc). False: the record is dropped.
 bool clipped_record(const ClipWriter& w, std::uint32_t rec, std::uint32_t vertices, std::int32_t near,
-                    std::int32_t (&xy)[8], std::uint32_t& out_addr, bool& screen_drop, wide::Corners& cn) {
+                    std::int32_t (&xy)[8], std::uint32_t& out_addr, bool& screen_drop, wide::Corners& cn,
+                    bool& range_drop) {
     screen_drop = false;
+    range_drop = false;
     cn.near_depth = near;
     if (w.skip_0x97 && skipped_0x97(rec)) return false;
     for (std::uint32_t k = 0; k < 4; ++k) {
@@ -270,10 +314,12 @@ bool clipped_record(const ClipWriter& w, std::uint32_t rec, std::uint32_t vertic
     }
     for (std::uint32_t i = 0; i < 8; ++i) xy[i] = G<int>(w.screen + 4 * i).get();
     if (!on_screen(xy, false)) {
-        // (the widescreen capture keeps it when every point is in range: the screen clippers never ran on it)
+        // (the widescreen capture keeps it when every point is in range: the screen clippers never ran on it; with a
+        // point out of range only the modern renderer keeps it, by its corners: issue #2)
         std::uint32_t out_of_range = 0;
         for (std::uint32_t k = 0; k < 4; ++k) out_of_range += G<ushort>(w.range_flags + 2 * k).get();
         screen_drop = out_of_range == 0;
+        range_drop = !screen_drop && wide::modern();
         return false;
     }
     std::uint32_t outside = 0;
@@ -301,16 +347,19 @@ std::uint32_t run_cached(const CachedWriter& w, std::uint32_t records, std::uint
     do {
         rec -= 24;
         std::int32_t xy[8];
-        bool screen_drop = false;
+        bool screen_drop = false, range_drop = false;
+        std::int32_t range_d[4] = {};
         wide::Corners cn;
-        const bool kept = cached_record(w, rec, vertices, near, xy, screen_drop, cn);
-        if (kept || (screen_drop && wide::margin() != 0)) {
-            const std::int32_t d[4] = {G<int>(w.depth).get(), G<int>(w.depth + 4).get(), G<int>(w.depth + 8).get(),
-                                       G<int>(w.depth + 12).get()};
+        const bool kept = cached_record(w, rec, vertices, near, xy, screen_drop, cn, range_drop, range_d);
+        if (kept || ((screen_drop || range_drop) && wide::margin() != 0)) {
+            // (a range drop's depths are the host's: the writer stopped storing them at the point out of range)
+            const std::int32_t d[4] = {
+                range_drop ? range_d[0] : G<int>(w.depth).get(), range_drop ? range_d[1] : G<int>(w.depth + 4).get(),
+                range_drop ? range_d[2] : G<int>(w.depth + 8).get(), range_drop ? range_d[3] : G<int>(w.depth + 12).get()};
             const bool lift =
                 w.key_lift && G<int>(0x06063f54).get() > std::int32_t(G<uint>(w.y0_store).get() + 0x20000u);
             if (!kept) {
-                side(w.counter, rec, xy, flag, w.key_table, d, lift, cn);
+                side(w.counter, rec, xy, flag, w.key_table, d, lift, cn, range_drop);
                 continue;
             }
             kept_corners(w.counter, cn);
@@ -334,16 +383,16 @@ std::uint32_t run_clipped(const ClipWriter& w, std::uint32_t records, std::uint3
         rec -= 24;
         std::int32_t xy[8];
         std::uint32_t out = 0;
-        bool screen_drop = false;
+        bool screen_drop = false, range_drop = false;
         wide::Corners cn;
-        const bool kept = clipped_record(w, rec, vertices, near, xy, out, screen_drop, cn);
-        if (kept || (screen_drop && wide::margin() != 0)) {
+        const bool kept = clipped_record(w, rec, vertices, near, xy, out, screen_drop, cn, range_drop);
+        if (kept || ((screen_drop || range_drop) && wide::margin() != 0)) {
             const std::int32_t d[4] = {G<int>(w.camera + 8).get(), G<int>(w.camera + 20).get(),
                                        G<int>(w.camera + 32).get(), G<int>(w.camera + 44).get()};
             const bool lift =
                 w.key_lift && G<int>(0x06063f54).get() > std::int32_t(G<uint>(w.y2_store).get() + 0x20000u);
             if (!kept) {
-                side(w.counter, rec, xy, flag, w.key_table, d, lift, cn);
+                side(w.counter, rec, xy, flag, w.key_table, d, lift, cn, range_drop);
                 continue;
             }
             kept_corners(w.counter, cn);

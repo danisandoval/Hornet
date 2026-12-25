@@ -26,6 +26,7 @@ struct Side {
     std::uint8_t flag = 0;
     std::uint16_t key16 = 0;  // the game's sort word: (-key) >> 12
     Corners corners;
+    bool range = false;  // dropped by the writer's range check: the modern renderer's only (wide.h dropped)
 };
 
 int g_margin = 0;
@@ -1113,9 +1114,10 @@ void kept(bool slave, std::uint32_t counter, const Corners& corners) {
 }
 
 void dropped(bool slave, std::uint32_t counter, const std::int32_t (&xy)[8], std::uint16_t mode, std::uint16_t word6,
-             std::uint8_t flag, std::uint32_t key, const Corners& corners) {
-    if (g_margin == 0 || g_car >= 0 || !wide_on_screen(xy)) return;
+             std::uint8_t flag, std::uint32_t key, const Corners& corners, bool range) {
+    if (g_margin == 0 || g_car >= 0 || (range && !g_modern) || !wide_on_screen(xy)) return;
     Side s;
+    s.range = range;
     s.slave = slave;
     s.counter = counter;
     std::copy(std::begin(xy), std::end(xy), s.xy);
@@ -1254,7 +1256,9 @@ void seal(std::uint32_t slave_from) {
             const Side& s = *sides[at].side;
             const Command c = command_of(s);
             if (n > 0) {
-                if (i < n) f.before.emplace_back(anchor, c);
+                if (s.range) {
+                    // (the modern renderer's only: its screen points may not fit a command's words)
+                } else if (i < n) f.before.emplace_back(anchor, c);
                 else f.after.emplace_back(anchor, c);
                 if (f.modern_ok) f.polygons.push_back({c, s.corners, anchor, order++});
             }
